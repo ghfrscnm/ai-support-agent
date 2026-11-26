@@ -7,15 +7,17 @@ from uuid import UUID, uuid4
 
 import asyncpg
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 
-from .catalog import connect_catalog, search_catalog
+from .catalog import connect_catalog, get_catalog_offer, search_catalog
 from .chat import reply_to_message
 from .escalation import (
     answer_escalation, create_escalation, customer_status, manager_queue, requested_discount,
 )
+from .quote import catalog_price, make_quote_pdf
 
 app = FastAPI(title="AI Support Agent")
 manager_auth = HTTPBasic()
@@ -81,6 +83,27 @@ class ManagerReply(BaseModel):
 
 class EscalationLookup(BaseModel):
     token: UUID
+
+
+class QuoteRequest(BaseModel):
+    offer_id: str = Field(min_length=1, max_length=100)
+    company: str = Field(default="", max_length=200)
+
+
+@app.post("/quotes")
+async def create_quote(request: QuoteRequest):
+    async with catalog_connection() as connection:
+        card = await get_catalog_offer(connection, request.offer_id)
+    if card is None:
+        raise HTTPException(status_code=404, detail="Offer not found")
+    price = catalog_price(card)
+    if price is None:
+        raise HTTPException(status_code=409, detail="Offer price or availability is unconfirmed")
+    pdf = await run_in_threadpool(make_quote_pdf, card, request.company, price)
+    return Response(
+        pdf, media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="quote.pdf"', "Cache-Control": "no-store"},
+    )
 
 
 @app.post("/chat")

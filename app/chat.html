@@ -21,6 +21,11 @@
         button { padding: 10px 14px; border: 0; border-radius: 8px; background: #214a9b; color: white; font: inherit; cursor: pointer; }
         button:disabled { opacity: .65; cursor: progress; }
         #status { margin: 0; flex-basis: 100%; min-height: 1.2em; font-size: .85rem; }
+        .quotes { display: grid; gap: 8px; max-width: min(100%, 610px); }
+        .quotes button { text-align: left; }
+        dialog { max-width: min(90vw, 480px); border: 1px solid #9baaba; border-radius: 14px; padding: 20px; }
+        dialog form { position: static; border: 0; padding: 0; }
+        dialog::backdrop { background: #18253855; }
     </style>
 </head>
 <body>
@@ -36,6 +41,18 @@
         <p id="status" role="status"></p>
     </form>
 </main>
+<dialog id="quote-dialog" aria-labelledby="quote-title">
+    <h2 id="quote-title">Черновик КП</h2>
+    <p id="quote-product"></p>
+    <p>Цена из каталога. Скидка и условия оплаты уточняются отдельно.</p>
+    <form id="quote-form">
+        <label for="company">Организация (необязательно)</label>
+        <input id="company" maxlength="200">
+        <button id="quote-download" type="submit">Скачать PDF</button>
+        <button id="quote-cancel" type="button">Закрыть</button>
+        <p id="quote-status" role="status"></p>
+    </form>
+</dialog>
 <script>
     const form = document.querySelector("#chat-form");
     const input = document.querySelector("#message");
@@ -44,6 +61,60 @@
     const button = form.querySelector("button");
     const history = [];
     let retry = null;
+    let selectedOffer = null;
+    const quoteDialog = document.querySelector("#quote-dialog");
+    const quoteStatus = document.querySelector("#quote-status");
+    const quoteDownload = document.querySelector("#quote-download");
+
+    function offerQuote(items) {
+        const eligible = items.filter(card => card.attributes.available === "true" &&
+            ["RUB", "RUR"].includes(card.fields.currencyId?.[0]) && Number(card.fields.price?.[0]) > 0);
+        if (!eligible.length) return;
+        const options = document.createElement("div");
+        options.className = "quotes";
+        for (const card of eligible) {
+            const option = document.createElement("button");
+            option.type = "button";
+            option.textContent = "КП · " + card.name;
+            option.addEventListener("click", () => {
+                selectedOffer = card.offer_id;
+                quoteStatus.textContent = "";
+                document.querySelector("#quote-product").textContent = card.name;
+                quoteDialog.showModal();
+            });
+            options.append(option);
+        }
+        messages.append(options);
+    }
+
+    document.querySelector("#quote-cancel").addEventListener("click", () => quoteDialog.close());
+    document.querySelector("#quote-form").addEventListener("submit", async event => {
+        event.preventDefault();
+        if (!selectedOffer || quoteDownload.disabled) return;
+        quoteDownload.disabled = true;
+        quoteStatus.textContent = "Готовлю PDF…";
+        try {
+            const response = await fetch("/quotes", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({offer_id: selectedOffer, company: document.querySelector("#company").value}),
+            });
+            if (!response.ok) throw new Error("Quote unavailable");
+            const url = URL.createObjectURL(await response.blob());
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = "quote.pdf";
+            document.body.append(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            quoteDialog.close();
+        } catch {
+            quoteStatus.textContent = "Не удалось сформировать КП. Проверьте, есть ли у позиции актуальная цена.";
+        } finally {
+            quoteDownload.disabled = false;
+        }
+    });
 
     function requestId() {
         const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -112,9 +183,10 @@
                 body: JSON.stringify({message, history: history.slice(-6), request_id: retry.id}),
             });
             if (!response.ok) throw new Error("Chat request failed");
-            const {reply, escalation_token} = await response.json();
+            const {reply, items, escalation_token} = await response.json();
             addMessage(message, true);
             addMessage(reply);
+            offerQuote(items);
             history.push(message);
             input.value = "";
             status.textContent = "";

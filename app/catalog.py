@@ -146,6 +146,15 @@ async def search_catalog(connection, query, limit=10):
     ]
 
 
+async def get_catalog_offer(connection, offer_id):
+    row = await connection.fetchrow(
+        "SELECT name, card FROM softline_catalog_offers WHERE offer_id = $1", offer_id
+    )
+    if row is None:
+        return None
+    return {"offer_id": offer_id, "name": row["name"], **json.loads(row["card"])}
+
+
 async def run_command(args):
     connection = await connect_catalog()
     try:
