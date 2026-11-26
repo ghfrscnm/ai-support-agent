@@ -19,14 +19,60 @@
 </head>
 <body>
 <main>
-    <header><h1>Обращения менеджеру</h1><button id="refresh" type="button">Обновить</button></header>
+    <header><h1>Обращения менеджеру</h1><button id="notifications" type="button" hidden>Включить уведомления</button></header>
     <p id="status" role="status"></p>
+    <p id="activity" role="status"></p>
     <section id="queue" aria-label="Открытые обращения"></section>
 </main>
 <script>
     const status = document.querySelector("#status");
     const queue = document.querySelector("#queue");
-    const refresh = document.querySelector("#refresh");
+    const activity = document.querySelector("#activity");
+    const notifications = document.querySelector("#notifications");
+    const pageTitle = document.title;
+    const cards = new Map();
+    const answered = new Set();
+    let loaded = false;
+    let loading = false;
+    let queueTimer;
+
+    function updateCount() {
+        document.title = cards.size ? "(" + cards.size + ") " + pageTitle : pageTitle;
+        status.textContent = cards.size ? "Открытых обращений: " + cards.size : "Открытых обращений пока нет.";
+    }
+
+    function removeTicket(id) {
+        cards.get(id)?.remove();
+        cards.delete(id);
+    }
+
+    function showNotification(count) {
+        if (!document.hidden || globalThis.Notification?.permission !== "granted") return;
+        try {
+            const notification = new Notification("Новые обращения", {body: "В очереди появилось: " + count});
+            notification.onclick = () => {
+                window.focus();
+                notification.close();
+            };
+        } catch {
+            // Queue updates still work if desktop notifications are unavailable.
+        }
+    }
+
+    if (globalThis.Notification?.permission === "default") {
+        notifications.hidden = false;
+        notifications.addEventListener("click", async () => {
+            try {
+                const permission = await Notification.requestPermission();
+                notifications.hidden = permission !== "default";
+                activity.textContent = permission === "granted"
+                    ? "Уведомления включены."
+                    : "Уведомления не включены. Очередь обновляется сама.";
+            } catch {
+                activity.textContent = "Уведомления сейчас недоступны. Очередь обновляется сама.";
+            }
+        });
+    }
 
     function appendText(parent, tag, text) {
         const element = document.createElement(tag);
@@ -63,39 +109,67 @@
                     body: JSON.stringify({reply}),
                 });
                 if (response.status === 409) {
-                    feedback.textContent = "На обращение уже ответили. Обновите список.";
+                    answered.add(ticket.id);
+                    removeTicket(ticket.id);
+                    updateCount();
+                    activity.textContent = "На это обращение уже ответили.";
                     return;
                 }
                 if (!response.ok) throw new Error("Reply failed");
-                article.remove();
-                status.textContent = "Ответ отправлен клиенту.";
+                answered.add(ticket.id);
+                removeTicket(ticket.id);
+                updateCount();
+                activity.textContent = "Ответ отправлен клиенту.";
             } catch {
                 feedback.textContent = "Ответ не отправился. Попробуйте ещё раз.";
             } finally {
                 send.disabled = false;
             }
         });
-        queue.append(article);
+        return article;
     }
 
     async function loadQueue() {
-        refresh.disabled = true;
-        status.textContent = "Загружаю обращения…";
+        if (loading) return;
+        loading = true;
+        clearTimeout(queueTimer);
+        if (!loaded) status.textContent = "Загружаю обращения…";
         try {
             const response = await fetch("/manager/escalations", {cache: "no-store"});
             if (!response.ok) throw new Error("Queue unavailable");
             const {items} = await response.json();
-            queue.replaceChildren();
-            items.forEach(renderTicket);
-            status.textContent = items.length ? "" : "Открытых обращений пока нет.";
+            const active = items.filter(ticket => !answered.has(ticket.id));
+            const activeIds = new Set(active.map(ticket => ticket.id));
+            for (const id of cards.keys()) {
+                if (!activeIds.has(id)) removeTicket(id);
+            }
+            const batch = document.createDocumentFragment();
+            let added = 0;
+            for (const ticket of active) {
+                if (cards.has(ticket.id)) continue;
+                const card = renderTicket(ticket);
+                cards.set(ticket.id, card);
+                batch.append(card);
+                added += 1;
+            }
+            queue.prepend(batch);
+            updateCount();
+            if (loaded && added) {
+                activity.textContent = "Новые обращения: " + added;
+                showNotification(added);
+            }
+            loaded = true;
         } catch {
-            status.textContent = "Не удалось загрузить обращения. Попробуйте обновить список.";
+            status.textContent = "Связь с сервером прервана. Повторяю проверку.";
         } finally {
-            refresh.disabled = false;
+            loading = false;
+            queueTimer = setTimeout(loadQueue, 3000);
         }
     }
 
-    refresh.addEventListener("click", loadQueue);
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) loadQueue();
+    });
     loadQueue();
 </script>
 </body>
