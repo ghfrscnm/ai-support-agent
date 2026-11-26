@@ -155,6 +155,19 @@ async def get_catalog_offer(connection, offer_id):
     return {"offer_id": offer_id, "name": row["name"], **json.loads(row["card"])}
 
 
+async def list_catalog_categories(connection, limit=8):
+    rows = await connection.fetch("""
+        SELECT card->>'category' AS name
+        FROM softline_catalog_offers
+        WHERE card->'attributes'->>'available' = 'true'
+          AND COALESCE(card->>'category', '') <> ''
+        GROUP BY card->>'category'
+        ORDER BY count(*) DESC, card->>'category'
+        LIMIT $1
+    """, limit)
+    return [row["name"] for row in rows]
+
+
 async def run_command(args):
     connection = await connect_catalog()
     try:

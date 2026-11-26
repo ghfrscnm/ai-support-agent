@@ -3,7 +3,7 @@
 import asyncio
 import re
 
-from .catalog import search_catalog
+from .catalog import list_catalog_categories, search_catalog
 from .discovery import protection_context, protection_reply
 from .escalation import Handoff
 from .knowledge import DELIVERY_QUESTION, knowledge_reply
@@ -29,6 +29,21 @@ PURCHASE_QUERY = re.compile(
     re.IGNORECASE,
 )
 SHOPPING_VERB = re.compile(r"\b(?:прода[её]те|купить|ищу)\b", re.IGNORECASE)
+ASSORTMENT = re.compile(
+    r"\b(?:ассортимент\w*|категори\w+\s+товар\w*)\b"
+    r"|\bчто\b.{0,40}\b(?:прода[её]те|прода[её]тся|продать|купить)\b"
+    r"|\bкакие\s+(?:товары|продукты|категории)\b",
+    re.IGNORECASE,
+)
+SHORT_ASSORTMENT = re.compile(r"^(?:а\s+)?каки[её]\s*$", re.IGNORECASE)
+RECHECK = re.compile(r"\b(?:если\s+подумать|перепровер\w*|провер\w*\s+ещ[её]\s+раз)\b", re.IGNORECASE)
+TYPED_QUESTION_MARK = re.compile(
+    r"\b(есть|какие|прода[её]те|купить|сколько|стоит)7\s*$", re.IGNORECASE
+)
+
+
+def normalize_question(message):
+    return TYPED_QUESTION_MARK.sub(r"\1?", " ".join(message.split()))
 
 
 def purchase_query(message):
@@ -46,8 +61,34 @@ def matches_product_name(card, query):
     return bool(terms) and (set(terms) <= set(name) or set(terms) <= set(category))
 
 
-async def reply_to_purchase_query(connection, message):
+async def reply_to_purchase_query(connection, message, history):
+    short_follow_up = SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,"))
+    discussing_assortment = any(ASSORTMENT.search(turn) for turn in history[-2:])
+    if ASSORTMENT.search(message) or (short_follow_up and discussing_assortment):
+        categories = await list_catalog_categories(connection, limit=8 if short_follow_up else 5)
+        if categories:
+            return {
+                "reply": "Вот несколько категорий из каталога Softline:\n"
+                         + "\n".join(f"• {category}" for category in categories)
+                         + "\nКакая категория вас интересует?",
+                "items": [],
+            }
+        return {"reply": "Сейчас не удалось получить список категорий из каталога.", "items": []}
+
     query = purchase_query(message)
+    if not query and discussing_assortment and len(message) <= 100 and not RECHECK.search(message):
+        requested_category = re.sub(r"^(?:интересует|интересуют)\s+", "", message.rstrip("?!.,"),
+                                    flags=re.IGNORECASE).casefold()
+        categories = await list_catalog_categories(connection)
+        query = next((category for category in categories if category.casefold() == requested_category), None)
+    if not query and RECHECK.search(message):
+        if history:
+            query = purchase_query(normalize_question(history[-1]))
+        if not query:
+            return {
+                "reply": "Какой товар перепроверить? Напишите его название или артикул.",
+                "items": [],
+            }
     if not query:
         return {
             "reply": "Я могу помочь с товарами, заказами, оплатой и доставкой магазина Softline.",
@@ -83,9 +124,14 @@ def unconfirmed_price(product, count, wholesale=False, variant="", checked="ка
     )
 
 
-async def reply_about_card(connection, card, message):
-    if SHOPPING_VERB.search(message) and purchase_query(message):
-        return await reply_to_message(connection, message)
+async def reply_about_card(connection, card, message, history=()):
+    message = normalize_question(message)
+    if ASSORTMENT.search(message) or (SHOPPING_VERB.search(message) and purchase_query(message)):
+        return await reply_to_message(connection, message, history)
+    if SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,")) and any(
+        ASSORTMENT.search(turn) for turn in history[-2:]
+    ):
+        return await reply_to_purchase_query(connection, message, history)
     count = seat_count(message)
     if PRICE_QUESTION.search(message) and (count or WHOLESALE.search(message)):
         if not count:
@@ -109,6 +155,9 @@ async def reply_about_card(connection, card, message):
 
 
 async def reply_to_message(connection, message, history=()):
+    message = normalize_question(message)
+    if ASSORTMENT.search(message):
+        return await reply_to_purchase_query(connection, message, history)
     named_product = bool(PRODUCT.search(message))
     last_named_product = max(
         (index for index, previous in enumerate(history) if PRODUCT.search(previous)),
@@ -147,7 +196,7 @@ async def reply_to_message(connection, message, history=()):
                 has_product = True
                 break
     if not has_product:
-        return await reply_to_purchase_query(connection, message)
+        return await reply_to_purchase_query(connection, message, history)
     if not count:
         return {"reply": "На сколько пользователей нужна лицензия MDaemon?", "items": []}
 
