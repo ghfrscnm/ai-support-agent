@@ -16,6 +16,23 @@
 2. `docker compose up --build`
 3. Приложение: http://localhost:8000
 
+## Каталог Softline
+
+Положите архив материалов или XML-фид в папку `data/`. Импорт читает фид
+потоково и заменяет каталог одной транзакцией. Остальные таблицы приложения
+не затрагиваются.
+
+```sh
+docker compose exec app python -m app.catalog import /data/softline.zip
+docker compose exec app python -m app.catalog search "MDaemon Messaging Server"
+```
+
+Поиск также доступен в [документации API](http://localhost:8000/docs) через
+`GET /catalog/search`, параметры `q` и `limit`.
+
+[Веб-чат](http://localhost:8000/chat) поддерживает первый сценарий подбора.
+Напишите «Нужен MDaemon», затем укажите число пользователей.
+
 ## Запуск на VPS
 1. Установить Docker + Compose
 2. Склонировать репозиторий

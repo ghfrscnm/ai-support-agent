@@ -11,3 +11,5 @@ node_modules/
 *.pdf
 !data/templates/*.pdf
 pgdata/
+/data/*.zip
+/data/*.xml

@@ -1,0 +1,96 @@
+"""Catalog-grounded replies for the first known-product scenario."""
+
+import re
+
+from .catalog import search_catalog
+
+
+PRODUCT = re.compile(r"\bmdaemon\b", re.IGNORECASE)
+SEATS = re.compile(
+    r"\b([1-9]\d{0,5})\s*(?:пользовател\w*|сотрудник\w*|рабоч\w*\s+мест\w*)\b",
+    re.IGNORECASE,
+)
+RENEWAL = re.compile(r"\bпродл\w*", re.IGNORECASE)
+NEW_LICENSE = re.compile(r"\bнов\w*\s+лицензи\w*", re.IGNORECASE)
+NUMBER_ONLY = re.compile(r"[1-9]\d{0,5}")
+
+
+async def reply_to_message(connection, message, history=()):
+    seats = SEATS.search(message)
+    renewal = bool(RENEWAL.search(message))
+    new_license = bool(NEW_LICENSE.search(message))
+    number = NUMBER_ONLY.fullmatch(message.strip())
+    count = seats.group(1) if seats else message.strip() if number else None
+    has_product = bool(PRODUCT.search(message))
+    if not has_product and (count or renewal or new_license):
+        for previous in reversed(history):
+            if not renewal and not new_license:
+                renewal = bool(RENEWAL.search(previous))
+                new_license = bool(NEW_LICENSE.search(previous))
+            if count is None:
+                previous_seats = SEATS.search(previous)
+                if previous_seats:
+                    count = previous_seats.group(1)
+                elif NUMBER_ONLY.fullmatch(previous.strip()):
+                    count = previous.strip()
+            if PRODUCT.search(previous):
+                has_product = True
+                break
+    if not has_product:
+        return {
+            "reply": "Назовите продукт, который хотите подобрать. Сейчас в чате доступен подбор MDaemon.",
+            "items": [],
+        }
+    if not count:
+        return {"reply": "На сколько пользователей нужна лицензия MDaemon?", "items": []}
+
+    cards = await search_catalog(connection, f"MDaemon Messaging Server {count}", limit=50)
+    items = [
+        card for card in cards
+        if (capacity := SEATS.search(card["name"])) and capacity.group(1) == count
+    ]
+    if not items:
+        return {
+            "reply": f"В каталоге не нашёл подтверждённую лицензию MDaemon на {count} пользователей.",
+            "items": [],
+        }
+
+    if renewal or new_license:
+        matching = [card for card in items if bool(RENEWAL.search(card["name"])) == renewal]
+        if not matching:
+            requested = "продление" if renewal else "новую лицензию"
+            return {
+                "reply": f"В каталоге не нашёл {requested} MDaemon на {count} пользователей.",
+                "items": [],
+            }
+        items = matching
+
+    lines = [f"В каталоге есть варианты MDaemon Messaging Server на {count} пользователей."]
+    for card in items:
+        fields = card["fields"]
+        details = []
+        raw_price = fields.get("price", [""])[0]
+        if raw_price and raw_price not in {"0", "0.00"}:
+            currency = fields.get("currencyId", [""])[0]
+            details.append(f"цена {raw_price} {'₽' if currency in {'RUR', 'RUB'} else currency}".strip())
+        availability = card["attributes"].get("available")
+        if availability in {"true", "false"}:
+            details.append("доступно по каталогу" if availability == "true" else "в каталоге отмечено недоступным")
+        for param in fields.get("param", []):
+            if param["attributes"].get("name") == "Способ доставки":
+                value = param["value"]
+                if value and value.casefold() != "другое или отсутствует":
+                    details.append(f"способ доставки — {value.lower()}")
+        line = card["name"]
+        if details:
+            line += " — " + ", ".join(dict.fromkeys(details))
+        url = fields.get("url", [""])[0]
+        if url:
+            line += f". Карточка: {url}"
+        lines.append(line)
+
+    if any(RENEWAL.search(card["name"]) for card in items) and any(
+        not RENEWAL.search(card["name"]) for card in items
+    ):
+        lines.append("Вам нужна новая лицензия или продление подписки на обновления?")
+    return {"reply": "\n".join(lines), "items": items}
