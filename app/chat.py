@@ -1,11 +1,12 @@
 """Catalog-grounded replies for the first known-product scenario."""
 
+import asyncio
 import re
 
 from .catalog import search_catalog
 from .discovery import protection_context, protection_reply
 from .knowledge import DELIVERY_QUESTION, knowledge_reply
-from .quote import delivery_details
+from .store_card import delivery_details, fetch_store_card, relevant_card_details
 
 
 PRODUCT = re.compile(r"\bmdaemon\b", re.IGNORECASE)
@@ -16,6 +17,19 @@ SEATS = re.compile(
 RENEWAL = re.compile(r"\bпродл\w*", re.IGNORECASE)
 NEW_LICENSE = re.compile(r"\bнов\w*\s+лицензи\w*", re.IGNORECASE)
 NUMBER_ONLY = re.compile(r"[1-9]\d{0,5}")
+
+
+async def reply_about_card(card, message):
+    store_card = await fetch_store_card(card)
+    details = (
+        delivery_details(card, store_card) if DELIVERY_QUESTION.search(message)
+        else relevant_card_details(card, store_card, message)
+    )
+    lines = details or ["Не нашёл в данных товара подтверждённого ответа на этот вопрос."]
+    url = card["fields"].get("url", [""])[0]
+    if url:
+        lines.append(f"Карточка: {url}")
+    return {"reply": "\n".join(lines), "items": []}
 
 
 async def reply_to_message(connection, message, history=()):
@@ -90,9 +104,10 @@ async def reply_to_message(connection, message, history=()):
 
     if product_delivery:
         lines = []
-        for card in items:
+        store_cards = await asyncio.gather(*(fetch_store_card(card) for card in items))
+        for card, store_card in zip(items, store_cards):
             name = "Продление" if RENEWAL.search(card["name"]) else "Новая лицензия"
-            details = ". ".join(delivery_details(card))
+            details = ". ".join(delivery_details(card, store_card))
             url = card["fields"].get("url", [""])[0]
             lines.append(f"{name} MDaemon на {count} пользователей. {details}."
                          + (f" Карточка: {url}" if url else ""))

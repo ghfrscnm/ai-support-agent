@@ -13,11 +13,12 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 
 from .catalog import connect_catalog, get_catalog_offer, search_catalog
-from .chat import reply_to_message
+from .chat import reply_about_card, reply_to_message
 from .escalation import (
     answer_escalation, create_escalation, customer_status, manager_queue, requested_discount,
 )
 from .quote import catalog_price, make_quote_pdf
+from .store_card import fetch_store_card
 
 app = FastAPI(title="AI Support Agent")
 manager_auth = HTTPBasic()
@@ -75,6 +76,7 @@ class ChatMessage(BaseModel):
         default_factory=list, max_length=6
     )
     request_id: UUID | None = None
+    offer_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class ManagerReply(BaseModel):
@@ -99,7 +101,8 @@ async def create_quote(request: QuoteRequest):
     price = catalog_price(card)
     if price is None:
         raise HTTPException(status_code=409, detail="Offer price or availability is unconfirmed")
-    pdf = await run_in_threadpool(make_quote_pdf, card, request.company, price)
+    store_card = await fetch_store_card(card)
+    pdf = await run_in_threadpool(make_quote_pdf, card, request.company, price, store_card)
     return Response(
         pdf, media_type="application/pdf",
         headers={"Content-Disposition": 'attachment; filename="quote.pdf"', "Cache-Control": "no-store"},
@@ -123,6 +126,11 @@ async def chat(request: ChatMessage):
                 "reply": "Скидку можно применить после проверки условий клиента. Пока она не подтверждена.",
                 "items": [],
             }
+        if request.offer_id:
+            card = await get_catalog_offer(connection, request.offer_id)
+            if card is None:
+                raise HTTPException(status_code=404, detail="Offer not found")
+            return await reply_about_card(card, request.message)
         return await reply_to_message(connection, request.message, request.history)
 
 

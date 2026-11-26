@@ -14,6 +14,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from .store_card import delivery_details
+
 
 def catalog_price(card):
     fields = card["fields"]
@@ -30,21 +32,6 @@ def catalog_price(card):
     return amount
 
 
-def delivery_details(card):
-    details = []
-    deadline_known = False
-    for field in card["fields"].get("param", []):
-        name = field["attributes"].get("name", "").casefold()
-        value = field["value"]
-        if name in {"способ доставки", "тип поставки", "срок поставки", "срок доставки"}:
-            if value and value.casefold() != "другое или отсутствует":
-                details.append(f"{field['attributes']['name']}: {value}")
-                deadline_known |= name in {"срок поставки", "срок доставки"}
-    if not deadline_known:
-        details.append("Срок поставки: уточняется")
-    return details
-
-
 def register_quote_fonts():
     if "QuoteRegular" in pdfmetrics.getRegisteredFontNames():
         return
@@ -58,7 +45,7 @@ def register_quote_fonts():
     pdfmetrics.registerFont(TTFont("QuoteRegular", str(regular)))
 
 
-def make_quote_pdf(card, company, price):
+def make_quote_pdf(card, company, price, store_card=None):
     register_quote_fonts()
     buffer = BytesIO()
     document = SimpleDocTemplate(
@@ -109,7 +96,7 @@ def make_quote_pdf(card, company, price):
         paragraph(f"Итого по цене каталога: {price_text} ₽"),
         paragraph("НДС, условия оплаты и срок действия предложения уточняются."),
     ]
-    story.extend(paragraph(detail) for detail in delivery_details(card))
+    story.extend(paragraph(detail) for detail in delivery_details(card, store_card))
     source = fields.get("url", [""])[0]
     if source:
         story.extend([Spacer(1, 12), paragraph(f"Карточка товара: {source}", small)])
