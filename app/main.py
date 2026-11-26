@@ -130,7 +130,7 @@ async def chat(request: ChatMessage):
             card = await get_catalog_offer(connection, request.offer_id)
             if card is None:
                 raise HTTPException(status_code=404, detail="Offer not found")
-            return await reply_about_card(card, request.message)
+            return await reply_about_card(connection, card, request.message)
         return await reply_to_message(connection, request.message, request.history)
 
 
