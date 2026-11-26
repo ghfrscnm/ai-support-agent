@@ -5,7 +5,9 @@ import re
 
 from .catalog import search_catalog
 from .discovery import protection_context, protection_reply
+from .escalation import Handoff
 from .knowledge import DELIVERY_QUESTION, knowledge_reply
+from .quote import catalog_price
 from .store_card import delivery_details, fetch_store_card, relevant_card_details
 
 
@@ -27,18 +29,30 @@ def seat_count(text):
     return re.sub(r"\s+", "", match[1]) if match else None
 
 
+def unconfirmed_price(product, count, wholesale=False, variant="", checked="каталог"):
+    display_count = f"{int(count):,}".replace(",", " ")
+    scope = f"{product} на {display_count} пользователей"
+    request = "оптовая цена" if wholesale else "цена"
+    customer_request = "оптовое предложение" if wholesale else "цену"
+    specification = f", {variant}" if variant else ""
+    return Handoff(
+        f"{scope}{specification} — {request}.",
+        f"Проверен источник: {checked}. Подтверждённую цену для этого объёма и условий установить не удалось.",
+        f"Для {scope} нет подтверждённой цены. Передал менеджеру запрос на {customer_request}.",
+    )
+
+
 async def reply_about_card(connection, card, message):
     count = seat_count(message)
     if PRICE_QUESTION.search(message) and (count or WHOLESALE.search(message)):
-        if count and PRODUCT.search(card["name"]):
-            return await reply_to_message(
-                connection, message, [card["name"]],
-            )
-        return {
-            "reply": "Цена в этой карточке относится к указанной в ней лицензии. "
-                     "Общую стоимость для запрошенного объёма по ней подтвердить не удалось.",
-            "items": [],
-        }
+        if not count:
+            return {"reply": "На сколько пользователей нужно оптовое предложение?", "items": []}
+        if PRODUCT.search(card["name"]):
+            selection = card["name"] if RENEWAL.search(card["name"]) else "Новая лицензия " + card["name"]
+            return await reply_to_message(connection, message, [selection])
+        return unconfirmed_price(
+            card["name"], count, bool(WHOLESALE.search(message)), checked="карточка выбранного товара"
+        )
     store_card = await fetch_store_card(card)
     details = (
         delivery_details(card, store_card) if DELIVERY_QUESTION.search(message)
@@ -100,18 +114,23 @@ async def reply_to_message(connection, message, history=()):
     cards = await search_catalog(connection, f"MDaemon Messaging Server {count}", limit=50)
     items = [
         card for card in cards
-        if seat_count(card["name"]) == count
+        if seat_count(card["name"]) == count and "mdaemon messaging server" in card["name"].casefold()
     ]
+    variant = "продление" if renewal else "новая лицензия" if new_license else ""
+    if PRICE_QUESTION.search(message):
+        matching = [
+            card for card in items
+            if catalog_price(card) is not None
+            and (not variant or bool(RENEWAL.search(card["name"])) == renewal)
+        ]
+        if not matching or WHOLESALE.search(message):
+            return unconfirmed_price("MDaemon", count, bool(WHOLESALE.search(message)), variant)
+        items = matching
+
     if not items:
         display_count = f"{int(count):,}".replace(",", " ")
-        reply = f"В каталоге не нашёл подтверждённую лицензию MDaemon на {display_count} пользователей."
-        if PRICE_QUESTION.search(message):
-            reply = (
-                f"В каталоге нет подтверждённой цены MDaemon на {display_count} пользователей. "
-                "Стоимость на этот объём нужно уточнить у менеджера."
-            )
         return {
-            "reply": reply,
+            "reply": f"В каталоге не нашёл подтверждённую лицензию MDaemon на {display_count} пользователей.",
             "items": [],
         }
 
@@ -138,8 +157,6 @@ async def reply_to_message(connection, message, history=()):
 
     lines = [f"В каталоге есть варианты MDaemon Messaging Server на {count} пользователей."]
     lines.extend(describe_card(card) for card in items)
-    if WHOLESALE.search(message):
-        lines.append("Указаны цены из каталога. Отдельные оптовые условия нужно уточнить у менеджера.")
 
     if any(RENEWAL.search(card["name"]) for card in items) and any(
         not RENEWAL.search(card["name"]) for card in items

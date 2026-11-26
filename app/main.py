@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from .catalog import connect_catalog, get_catalog_offer, search_catalog
 from .chat import reply_about_card, reply_to_message
 from .escalation import (
-    answer_escalation, create_escalation, customer_status, manager_queue, requested_discount,
+    Handoff, answer_escalation, create_escalation, customer_status, manager_queue, requested_discount,
 )
 from .quote import catalog_price, make_quote_pdf
 from .store_card import fetch_store_card
@@ -112,26 +112,37 @@ async def create_quote(request: QuoteRequest):
 @app.post("/chat")
 async def chat(request: ChatMessage):
     async with catalog_connection() as connection:
-        discount = requested_discount(request.message)
-        if discount is not None:
-            if discount > 5:
-                token = request.request_id or uuid4()
-                await create_escalation(connection, token, request.message, request.history, discount)
-                return {
-                    "reply": "Передал запрос по скидке менеджеру. Его ответ появится в этом чате.",
-                    "items": [],
-                    "escalation_token": token,
-                }
-            return {
-                "reply": "Скидку можно применить после проверки условий клиента. Пока она не подтверждена.",
-                "items": [],
-            }
-        if request.offer_id:
-            card = await get_catalog_offer(connection, request.offer_id)
-            if card is None:
-                raise HTTPException(status_code=404, detail="Offer not found")
-            return await reply_about_card(connection, card, request.message)
-        return await reply_to_message(connection, request.message, request.history)
+        decision = await decide_chat_response(connection, request)
+        if not isinstance(decision, Handoff):
+            return decision
+        token = request.request_id or uuid4()
+        await create_escalation(connection, token, request.message, request.history, decision)
+        return {
+            "reply": decision.reply + " Ответ менеджера появится в этом чате.",
+            "items": [],
+            "escalation_token": token,
+        }
+
+
+async def decide_chat_response(connection, request):
+    discount = requested_discount(request.message)
+    if discount is not None:
+        if discount > 5:
+            return Handoff(
+                f"Клиент запросил скидку {discount.normalize():f}%.",
+                "Запрошенная скидка превышает 5%.",
+                "Передал запрос по скидке менеджеру.",
+            )
+        return {
+            "reply": "Скидку можно применить после проверки условий клиента. Пока она не подтверждена.",
+            "items": [],
+        }
+    if request.offer_id:
+        card = await get_catalog_offer(connection, request.offer_id)
+        if card is None:
+            raise HTTPException(status_code=404, detail="Offer not found")
+        return await reply_about_card(connection, card, request.message)
+    return await reply_to_message(connection, request.message, request.history)
 
 
 @app.post("/chat/escalations/status")

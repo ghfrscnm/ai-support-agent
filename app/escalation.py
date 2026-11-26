@@ -1,11 +1,19 @@
-"""Persist discount escalations and route manager replies to the customer."""
+"""Persist requests that need a manager and route replies to the customer."""
 
+from dataclasses import dataclass
 from decimal import Decimal
 import re
 
 
 DISCOUNT = re.compile(r"\b(?:скидк\w*|дисконт\w*)\b", re.IGNORECASE)
 PERCENT = re.compile(r"(?<![\d,.\-])(\d{1,6}(?:[,.]\d{1,6})?)\s*(?:%|процент\w*)", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Handoff:
+    summary: str
+    reason: str
+    reply: str
 
 
 def requested_discount(message):
@@ -20,8 +28,7 @@ def requested_discount(message):
     return value if Decimal(0) < value <= Decimal(100) else None
 
 
-async def create_escalation(connection, token, message, history, discount):
-    reason = "Запрошенная скидка превышает 5%."
+async def create_escalation(connection, token, message, history, handoff: Handoff):
     async with connection.transaction():
         await connection.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))", str(token)
@@ -39,7 +46,7 @@ async def create_escalation(connection, token, message, history, discount):
         await connection.execute("""
             INSERT INTO escalations (conversation_id, public_token, summary, wants, reason)
             VALUES ($1, $2, $3, $4, $5)
-        """, conversation, token, f"Клиент запросил скидку {discount.normalize():f}%.", message, reason)
+        """, conversation, token, handoff.summary, message, handoff.reason)
 
 
 async def manager_queue(connection):
