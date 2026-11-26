@@ -43,6 +43,36 @@
     const status = document.querySelector("#status");
     const button = form.querySelector("button");
     const history = [];
+    let retry = null;
+
+    function requestId() {
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 15) | 64;
+        bytes[8] = (bytes[8] & 63) | 128;
+        return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+    }
+
+    async function waitForManager(token) {
+        try {
+            const response = await fetch("/chat/escalations/status", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({token}),
+                cache: "no-store",
+            });
+            if (response.status === 404) return;
+            if (response.ok) {
+                const result = await response.json();
+                if (result.status === "answered") {
+                    addMessage("Менеджер\n" + result.reply);
+                    return;
+                }
+            }
+        } catch {
+            // Retry transient connection failures.
+        }
+        setTimeout(() => waitForManager(token), 4000);
+    }
 
     function addMessage(text, fromUser = false) {
         const message = document.createElement("p");
@@ -75,18 +105,21 @@
         input.readOnly = true;
         status.textContent = "Готовлю ответ…";
         try {
+            if (!retry || retry.message !== message) retry = {message, id: requestId()};
             const response = await fetch("/chat", {
                 method: "POST",
                 headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({message, history: history.slice(-6)}),
+                body: JSON.stringify({message, history: history.slice(-6), request_id: retry.id}),
             });
             if (!response.ok) throw new Error("Chat request failed");
-            const {reply} = await response.json();
+            const {reply, escalation_token} = await response.json();
             addMessage(message, true);
             addMessage(reply);
             history.push(message);
             input.value = "";
             status.textContent = "";
+            retry = null;
+            if (escalation_token) waitForManager(escalation_token);
         } catch {
             status.textContent = "Чат временно недоступен. Попробуйте отправить сообщение ещё раз.";
         } finally {

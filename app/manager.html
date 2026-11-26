@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Обращения менеджеру</title>
+    <style>
+        :root { font: 16px/1.55 system-ui, sans-serif; color: #172333; background: #f4f6f9; }
+        main { max-width: 740px; margin: auto; padding: 18px; }
+        header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+        article { padding: 20px; margin: 16px 0; border-radius: 14px; background: white; }
+        h2 { font-size: 1.15rem; margin-top: 0; }
+        form { display: grid; gap: 8px; }
+        textarea { min-height: 80px; padding: 8px; resize: vertical; font: inherit; }
+        button { justify-self: start; padding: 8px 14px; color: white; background: #214a9b; border: 0; border-radius: 8px; font: inherit; cursor: pointer; }
+        button:disabled { opacity: .65; }
+        .context { white-space: pre-wrap; overflow-wrap: anywhere; }
+    </style>
+</head>
+<body>
+<main>
+    <header><h1>Обращения менеджеру</h1><button id="refresh" type="button">Обновить</button></header>
+    <p id="status" role="status"></p>
+    <section id="queue" aria-label="Открытые обращения"></section>
+</main>
+<script>
+    const status = document.querySelector("#status");
+    const queue = document.querySelector("#queue");
+    const refresh = document.querySelector("#refresh");
+
+    function appendText(parent, tag, text) {
+        const element = document.createElement(tag);
+        element.textContent = text;
+        parent.append(element);
+        return element;
+    }
+
+    function renderTicket(ticket) {
+        const article = document.createElement("article");
+        appendText(article, "h2", ticket.summary);
+        appendText(article, "p", ticket.reason);
+        const context = appendText(article, "details", "");
+        appendText(context, "summary", "Сообщения клиента");
+        appendText(context, "p", ticket.context.join("\n")).className = "context";
+        const form = appendText(article, "form", "");
+        appendText(form, "label", "Ответ клиенту").htmlFor = "reply-" + ticket.id;
+        const input = appendText(form, "textarea", "");
+        input.id = "reply-" + ticket.id;
+        input.required = true;
+        input.maxLength = 4000;
+        const send = appendText(form, "button", "Отправить ответ");
+        const feedback = appendText(form, "span", "");
+        feedback.setAttribute("role", "status");
+        form.addEventListener("submit", async event => {
+            event.preventDefault();
+            const reply = input.value.trim();
+            if (!reply || send.disabled) return;
+            send.disabled = true;
+            try {
+                const response = await fetch("/manager/escalations/" + ticket.id + "/reply", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({reply}),
+                });
+                if (response.status === 409) {
+                    feedback.textContent = "На обращение уже ответили. Обновите список.";
+                    return;
+                }
+                if (!response.ok) throw new Error("Reply failed");
+                article.remove();
+                status.textContent = "Ответ отправлен клиенту.";
+            } catch {
+                feedback.textContent = "Ответ не отправился. Попробуйте ещё раз.";
+            } finally {
+                send.disabled = false;
+            }
+        });
+        queue.append(article);
+    }
+
+    async function loadQueue() {
+        refresh.disabled = true;
+        status.textContent = "Загружаю обращения…";
+        try {
+            const response = await fetch("/manager/escalations", {cache: "no-store"});
+            if (!response.ok) throw new Error("Queue unavailable");
+            const {items} = await response.json();
+            queue.replaceChildren();
+            items.forEach(renderTicket);
+            status.textContent = items.length ? "" : "Открытых обращений пока нет.";
+        } catch {
+            status.textContent = "Не удалось загрузить обращения. Попробуйте обновить список.";
+        } finally {
+            refresh.disabled = false;
+        }
+    }
+
+    refresh.addEventListener("click", loadQueue);
+    loadQueue();
+</script>
+</body>
+</html>

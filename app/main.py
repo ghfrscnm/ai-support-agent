@@ -1,16 +1,36 @@
 from contextlib import asynccontextmanager
+import os
 from pathlib import Path
+from secrets import compare_digest
 from typing import Annotated
+from uuid import UUID, uuid4
 
 import asyncpg
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 
 from .catalog import connect_catalog, search_catalog
 from .chat import reply_to_message
+from .escalation import (
+    answer_escalation, create_escalation, customer_status, manager_queue, requested_discount,
+)
 
 app = FastAPI(title="AI Support Agent")
+manager_auth = HTTPBasic()
+
+
+def require_manager(credentials: Annotated[HTTPBasicCredentials, Depends(manager_auth)]):
+    username = os.environ.get("MANAGER_USERNAME", "")
+    password = os.environ.get("MANAGER_PASSWORD", "")
+    user_matches = compare_digest(credentials.username.encode(), username.encode())
+    password_matches = compare_digest(credentials.password.encode(), password.encode())
+    if not (username and password and user_matches and password_matches):
+        raise HTTPException(
+            status_code=401, detail="Manager authentication required",
+            headers={"WWW-Authenticate": "Basic"},
+        )
 
 @app.get("/")
 def root():
@@ -52,9 +72,65 @@ class ChatMessage(BaseModel):
     history: list[Annotated[str, Field(max_length=2000)]] = Field(
         default_factory=list, max_length=6
     )
+    request_id: UUID | None = None
+
+
+class ManagerReply(BaseModel):
+    reply: str = Field(min_length=1, max_length=4000)
+
+
+class EscalationLookup(BaseModel):
+    token: UUID
 
 
 @app.post("/chat")
 async def chat(request: ChatMessage):
     async with catalog_connection() as connection:
+        discount = requested_discount(request.message)
+        if discount is not None:
+            if discount > 5:
+                token = request.request_id or uuid4()
+                await create_escalation(connection, token, request.message, request.history, discount)
+                return {
+                    "reply": "Передал запрос по скидке менеджеру. Его ответ появится в этом чате.",
+                    "items": [],
+                    "escalation_token": token,
+                }
+            return {
+                "reply": "Скидку можно применить после проверки условий клиента. Пока она не подтверждена.",
+                "items": [],
+            }
         return await reply_to_message(connection, request.message, request.history)
+
+
+@app.post("/chat/escalations/status")
+async def escalation_status(request: EscalationLookup, response: Response):
+    async with catalog_connection() as connection:
+        result = await customer_status(connection, request.token)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Escalation not found")
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.get("/manager", dependencies=[Depends(require_manager)], include_in_schema=False)
+def manager_page():
+    return FileResponse(Path(__file__).with_name("manager.html"), media_type="text/html")
+
+
+@app.get("/manager/escalations", dependencies=[Depends(require_manager)])
+async def get_manager_queue(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    async with catalog_connection() as connection:
+        return {"items": await manager_queue(connection)}
+
+
+@app.post("/manager/escalations/{escalation_id}/reply", dependencies=[Depends(require_manager)])
+async def post_manager_reply(escalation_id: int, request: ManagerReply):
+    reply = request.reply.strip()
+    if not reply:
+        raise HTTPException(status_code=422, detail="Reply is empty")
+    async with catalog_connection() as connection:
+        if not await answer_escalation(connection, escalation_id, reply):
+            raise HTTPException(status_code=409, detail="Escalation is no longer open")
+    return {"status": "answered"}

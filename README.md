@@ -35,6 +35,21 @@ docker compose exec app python -m app.catalog search "MDaemon Messaging Server"
 Чат уточнит число пользователей или платформы серверов и покажет подходящие
 карточки из каталога.
 
+## Передача менеджеру
+
+Задайте `MANAGER_USERNAME` и `MANAGER_PASSWORD` в `.env` и примените миграцию.
+Команду можно выполнить повторно.
+
+```sh
+docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < migrations/001_escalation_token.sql
+docker compose up -d app
+```
+
+Панель менеджера доступна по `/manager`, клиентский чат по `/chat`.
+Запросите скидку больше 5%, обновите очередь в панели и отправьте ответ.
+Он появится в открытом клиентском чате. Для работы с панелью вне локального
+компьютера используйте HTTPS.
+
 ## Запуск на VPS
 1. Установить Docker + Compose
 2. Склонировать репозиторий
