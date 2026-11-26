@@ -1,0 +1,38 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: ai_support_db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ai_support}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-ai_support}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ai_support}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    container_name: ai_support_app
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ai_support}:${POSTGRES_PASSWORD:-change_me}@db:5432/${POSTGRES_DB:-ai_support}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      OPENROUTER_MODEL_MAIN: ${OPENROUTER_MODEL_MAIN}
+      OPENROUTER_MODEL_CHEAP: ${OPENROUTER_MODEL_CHEAP}
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/app
+      - ./data:/data:ro
+
+volumes:
+  pgdata:
