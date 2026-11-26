@@ -3,6 +3,7 @@
 import re
 
 from .catalog import search_catalog
+from .discovery import protection_context, protection_reply
 
 
 PRODUCT = re.compile(r"\bmdaemon\b", re.IGNORECASE)
@@ -16,6 +17,15 @@ NUMBER_ONLY = re.compile(r"[1-9]\d{0,5}")
 
 
 async def reply_to_message(connection, message, history=()):
+    if not PRODUCT.search(message):
+        last_named_product = max(
+            (index for index, previous in enumerate(history) if PRODUCT.search(previous)),
+            default=-1,
+        )
+        context = protection_context(message, history[last_named_product + 1:])
+        if context:
+            return await protection_reply(connection, context, describe_card)
+
     seats = SEATS.search(message)
     renewal = bool(RENEWAL.search(message))
     new_license = bool(NEW_LICENSE.search(message))
@@ -38,7 +48,7 @@ async def reply_to_message(connection, message, history=()):
                 break
     if not has_product:
         return {
-            "reply": "Назовите продукт, который хотите подобрать. Сейчас в чате доступен подбор MDaemon.",
+            "reply": "Назовите продукт или опишите задачу. Можно подобрать MDaemon или обсудить защиту почты и файлов.",
             "items": [],
         }
     if not count:
@@ -66,31 +76,34 @@ async def reply_to_message(connection, message, history=()):
         items = matching
 
     lines = [f"В каталоге есть варианты MDaemon Messaging Server на {count} пользователей."]
-    for card in items:
-        fields = card["fields"]
-        details = []
-        raw_price = fields.get("price", [""])[0]
-        if raw_price and raw_price not in {"0", "0.00"}:
-            currency = fields.get("currencyId", [""])[0]
-            details.append(f"цена {raw_price} {'₽' if currency in {'RUR', 'RUB'} else currency}".strip())
-        availability = card["attributes"].get("available")
-        if availability in {"true", "false"}:
-            details.append("доступно по каталогу" if availability == "true" else "в каталоге отмечено недоступным")
-        for param in fields.get("param", []):
-            if param["attributes"].get("name") == "Способ доставки":
-                value = param["value"]
-                if value and value.casefold() != "другое или отсутствует":
-                    details.append(f"способ доставки — {value.lower()}")
-        line = card["name"]
-        if details:
-            line += " — " + ", ".join(dict.fromkeys(details))
-        url = fields.get("url", [""])[0]
-        if url:
-            line += f". Карточка: {url}"
-        lines.append(line)
+    lines.extend(describe_card(card) for card in items)
 
     if any(RENEWAL.search(card["name"]) for card in items) and any(
         not RENEWAL.search(card["name"]) for card in items
     ):
         lines.append("Вам нужна новая лицензия или продление подписки на обновления?")
     return {"reply": "\n".join(lines), "items": items}
+
+
+def describe_card(card):
+    fields = card["fields"]
+    details = []
+    raw_price = fields.get("price", [""])[0]
+    if raw_price and raw_price not in {"0", "0.00"}:
+        currency = fields.get("currencyId", [""])[0]
+        details.append(f"цена {raw_price} {'₽' if currency in {'RUR', 'RUB'} else currency}".strip())
+    availability = card["attributes"].get("available")
+    if availability in {"true", "false"}:
+        details.append("доступно по каталогу" if availability == "true" else "в каталоге отмечено недоступным")
+    for param in fields.get("param", []):
+        if param["attributes"].get("name") == "Способ доставки":
+            value = param["value"]
+            if value and value.casefold() != "другое или отсутствует":
+                details.append(f"способ доставки — {value.lower()}")
+    line = card["name"]
+    if details:
+        line += " — " + ", ".join(dict.fromkeys(details))
+    url = fields.get("url", [""])[0]
+    if url:
+        line += f". Карточка: {url}"
+    return line
