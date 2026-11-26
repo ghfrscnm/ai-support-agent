@@ -4,7 +4,8 @@ import re
 
 from .catalog import search_catalog
 from .discovery import protection_context, protection_reply
-from .knowledge import knowledge_reply
+from .knowledge import DELIVERY_QUESTION, knowledge_reply
+from .quote import delivery_details
 
 
 PRODUCT = re.compile(r"\bmdaemon\b", re.IGNORECASE)
@@ -18,16 +19,21 @@ NUMBER_ONLY = re.compile(r"[1-9]\d{0,5}")
 
 
 async def reply_to_message(connection, message, history=()):
-    sourced_answer = knowledge_reply(message)
-    if sourced_answer:
-        return sourced_answer
-
-    if not PRODUCT.search(message):
-        last_named_product = max(
-            (index for index, previous in enumerate(history) if PRODUCT.search(previous)),
-            default=-1,
-        )
-        context = protection_context(message, history[last_named_product + 1:])
+    named_product = bool(PRODUCT.search(message))
+    last_named_product = max(
+        (index for index, previous in enumerate(history) if PRODUCT.search(previous)),
+        default=-1,
+    )
+    context = protection_context(message, history[last_named_product + 1:])
+    product_delivery = bool(
+        DELIVERY_QUESTION.search(message)
+        and (named_product or (last_named_product >= 0 and not context))
+    )
+    if not product_delivery:
+        sourced_answer = knowledge_reply(message)
+        if sourced_answer:
+            return sourced_answer
+    if not named_product:
         if context:
             return await protection_reply(connection, context, describe_card)
 
@@ -36,8 +42,10 @@ async def reply_to_message(connection, message, history=()):
     new_license = bool(NEW_LICENSE.search(message))
     number = NUMBER_ONLY.fullmatch(message.strip())
     count = seats.group(1) if seats else message.strip() if number else None
-    has_product = bool(PRODUCT.search(message))
-    if not has_product and (count or renewal or new_license):
+    has_product = named_product
+    if (not has_product and (count or renewal or new_license or product_delivery)) or (
+        product_delivery and not count
+    ):
         for previous in reversed(history):
             if not renewal and not new_license:
                 renewal = bool(RENEWAL.search(previous))
@@ -79,6 +87,16 @@ async def reply_to_message(connection, message, history=()):
                 "items": [],
             }
         items = matching
+
+    if product_delivery:
+        lines = []
+        for card in items:
+            name = "Продление" if RENEWAL.search(card["name"]) else "Новая лицензия"
+            details = ". ".join(delivery_details(card))
+            url = card["fields"].get("url", [""])[0]
+            lines.append(f"{name} MDaemon на {count} пользователей. {details}."
+                         + (f" Карточка: {url}" if url else ""))
+        return {"reply": "\n".join(lines), "items": []}
 
     lines = [f"В каталоге есть варианты MDaemon Messaging Server на {count} пользователей."]
     lines.extend(describe_card(card) for card in items)

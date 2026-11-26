@@ -155,11 +155,12 @@
         if (fromUser) {
             message.textContent = text;
         } else {
-            for (const part of text.split(/(https:\/\/[^\s]+)/)) {
-                if (part.startsWith("https://")) {
+            for (const part of text.split(/((?:(?:Карточка|Подробнее в Softline|Источник): )?https:\/\/[^\s]+)/)) {
+                const match = part.match(/^(?:(Карточка|Подробнее в Softline|Источник): )?(https:\/\/[^\s]+)$/);
+                if (match) {
                     const link = document.createElement("a");
-                    link.href = part;
-                    link.textContent = part;
+                    link.href = match[2];
+                    link.textContent = match[1] === "Карточка" ? "Открыть карточку товара" : match[1] ? "Подробнее в Softline" : match[2];
                     link.target = "_blank";
                     link.rel = "noopener noreferrer";
                     message.append(link);

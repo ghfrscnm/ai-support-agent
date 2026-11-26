@@ -5,6 +5,12 @@ import re
 
 DELIVERY_PAGE = "https://store.softline.ru/delivery_info/"
 STOREFRONT = "https://store.softline.ru/"
+DELIVERY_QUESTION = re.compile(
+    r"доставк\w*|доставл\w*|доставят|самовывоз|"
+    r"(?:получ|при[дй]ёт|присыл|отправ).{0,36}(?:ключ|лицензи)|"
+    r"(?:лицензи|ключ).{0,36}(?:получ|при[дй]ёт|присыл)",
+    re.IGNORECASE,
+)
 
 ARTICLES = (
     (
@@ -32,10 +38,9 @@ ARTICLES = (
         DELIVERY_PAGE,
     ),
     (
-        re.compile(r"доставк\w*|доставл\w*|(?:получ|при[дй]ёт|присыл|отправ).{0,36}(?:ключ|лицензи)|(?:лицензи|ключ).{0,36}(?:получ|при[дй]ёт|присыл)", re.IGNORECASE),
+        DELIVERY_QUESTION,
         "Электронную лицензию Softline отправляет на адрес электронной почты заказчика. "
         "Магазин указывает общий диапазон от 5 минут до 30 рабочих дней. "
-        "Физические товары могут доставляться курьером или в пункт самовывоза. "
         "Срок для конкретной позиции смотрите в карточке товара.",
         DELIVERY_PAGE,
     ),
@@ -45,5 +50,5 @@ ARTICLES = (
 def knowledge_reply(message):
     for pattern, content, url in ARTICLES:
         if pattern.search(message):
-            return {"reply": f"{content}\nИсточник: {url}", "items": []}
+            return {"reply": f"{content}\nПодробнее в Softline: {url}", "items": []}
     return None
