@@ -117,10 +117,14 @@
     });
 
     function requestId() {
-        const bytes = crypto.getRandomValues(new Uint8Array(16));
-        bytes[6] = (bytes[6] & 15) | 64;
-        bytes[8] = (bytes[8] & 63) | 128;
-        return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+        try {
+            const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+            bytes[6] = (bytes[6] & 15) | 64;
+            bytes[8] = (bytes[8] & 63) | 128;
+            return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+        } catch {
+            return null;
+        }
     }
 
     async function waitForManager(token) {
@@ -175,6 +179,7 @@
         button.disabled = true;
         input.readOnly = true;
         status.textContent = "Готовлю ответ…";
+        let stage = "отправки запроса";
         try {
             if (!retry || retry.message !== message) retry = {message, id: requestId()};
             const response = await fetch("/chat", {
@@ -182,8 +187,13 @@
                 headers: {"Content-Type": "application/json"},
                 body: JSON.stringify({message, history: history.slice(-6), request_id: retry.id}),
             });
-            if (!response.ok) throw new Error("Chat request failed");
+            stage = "ответа сервера";
+            if (!response.ok) {
+                status.textContent = "Сервер вернул ошибку HTTP " + response.status + ".";
+                return;
+            }
             const {reply, items, escalation_token} = await response.json();
+            stage = "отображения ответа";
             addMessage(message, true);
             addMessage(reply);
             offerQuote(items);
@@ -192,8 +202,9 @@
             status.textContent = "";
             retry = null;
             if (escalation_token) waitForManager(escalation_token);
-        } catch {
-            status.textContent = "Чат временно недоступен. Попробуйте отправить сообщение ещё раз.";
+        } catch (error) {
+            console.error("Chat failed:", stage, error);
+            status.textContent = "Ошибка на этапе " + stage + ". Попробуйте ещё раз.";
         } finally {
             button.disabled = false;
             input.readOnly = false;
