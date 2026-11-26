@@ -4,6 +4,7 @@ import re
 
 from .catalog import search_catalog
 from .discovery import protection_context, protection_reply
+from .knowledge import knowledge_reply
 
 
 PRODUCT = re.compile(r"\bmdaemon\b", re.IGNORECASE)
@@ -17,6 +18,10 @@ NUMBER_ONLY = re.compile(r"[1-9]\d{0,5}")
 
 
 async def reply_to_message(connection, message, history=()):
+    sourced_answer = knowledge_reply(message)
+    if sourced_answer:
+        return sourced_answer
+
     if not PRODUCT.search(message):
         last_named_product = max(
             (index for index, previous in enumerate(history) if PRODUCT.search(previous)),
