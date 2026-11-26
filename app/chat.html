@@ -162,7 +162,7 @@
             if (response.ok) {
                 const result = await response.json();
                 if (result.status === "answered") {
-                    addMessage("Менеджер\n" + result.reply);
+                    addMessage("Менеджер" + (result.summary ? " · " + result.summary : "") + "\n" + result.reply);
                     return;
                 }
             }

@@ -84,6 +84,6 @@ async def answer_escalation(connection, escalation_id, answer):
 
 async def customer_status(connection, token):
     row = await connection.fetchrow("""
-        SELECT status, manager_reply AS reply FROM escalations WHERE public_token = $1
+        SELECT status, manager_reply AS reply, summary FROM escalations WHERE public_token = $1
     """, token)
     return dict(row) if row else None

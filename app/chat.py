@@ -22,6 +22,47 @@ NEW_LICENSE = re.compile(r"\bнов\w*\s+лицензи\w*", re.IGNORECASE)
 NUMBER_ONLY = re.compile(r"[1-9]\d{0,5}")
 PRICE_QUESTION = re.compile(r"\b(?:цен\w*|стоит|стоимост\w*|оптом|оптов\w*)\b", re.IGNORECASE)
 WHOLESALE = re.compile(r"\bопт(?:ом|ов\w*)\b", re.IGNORECASE)
+PURCHASE_QUERY = re.compile(
+    r"^(?:а\s+)?(?:вы\s+)?(?:у вас\s+|мне\s+)?(?:есть\s+(?:ли\s+)?|прода[её]те\s+|можно\s+купить\s+|"
+    r"ищу\s+|хочу\s+купить\s+|нуж(?:ен|на|ны)\s+)(?P<after>.+)$"
+    r"|^(?:а\s+)?(?P<before>.+?)\s+(?:вы\s+)?(?:прода[её]те|есть(?:\s+у вас)?)$",
+    re.IGNORECASE,
+)
+SHOPPING_VERB = re.compile(r"\b(?:прода[её]те|купить|ищу)\b", re.IGNORECASE)
+
+
+def purchase_query(message):
+    match = PURCHASE_QUERY.fullmatch(message.strip().rstrip("?!.,"))
+    return (match["after"] or match["before"]).strip() if match else None
+
+
+def matches_product_name(card, query):
+    terms = re.findall(r"[^\W_]+", query.casefold())
+    name = re.findall(r"[^\W_]+", card["name"].casefold())
+    category = re.findall(r"[^\W_]+", card.get("category", "").casefold())
+    if len(terms) == 1 and re.fullmatch(r"[а-яё]+", terms[0]):
+        # A product that merely mentions the requested item is not a match.
+        return terms == name[:1] or terms[0] in category
+    return bool(terms) and (set(terms) <= set(name) or set(terms) <= set(category))
+
+
+async def reply_to_purchase_query(connection, message):
+    query = purchase_query(message)
+    if not query:
+        return {
+            "reply": "Я могу помочь с товарами, заказами, оплатой и доставкой магазина Softline.",
+            "items": [],
+        }
+    candidates = await search_catalog(connection, query, limit=30)
+    cards = [card for card in candidates if matches_product_name(card, query)][:5]
+    if not cards:
+        return {
+            "reply": f"По запросу «{query}» я не нашёл подтверждённой позиции в каталоге Softline. "
+                     "Можно проверить другое название или артикул.",
+            "items": [],
+        }
+    lines = [f"В каталоге Softline нашёл позиции по запросу «{query}»."]
+    return {"reply": "\n".join([*lines, *(describe_card(card) for card in cards)]), "items": cards}
 
 
 def seat_count(text):
@@ -43,6 +84,8 @@ def unconfirmed_price(product, count, wholesale=False, variant="", checked="ка
 
 
 async def reply_about_card(connection, card, message):
+    if SHOPPING_VERB.search(message) and purchase_query(message):
+        return await reply_to_message(connection, message)
     count = seat_count(message)
     if PRICE_QUESTION.search(message) and (count or WHOLESALE.search(message)):
         if not count:
@@ -104,10 +147,7 @@ async def reply_to_message(connection, message, history=()):
                 has_product = True
                 break
     if not has_product:
-        return {
-            "reply": "Назовите продукт или опишите задачу. Можно подобрать MDaemon или обсудить защиту почты и файлов.",
-            "items": [],
-        }
+        return await reply_to_purchase_query(connection, message)
     if not count:
         return {"reply": "На сколько пользователей нужна лицензия MDaemon?", "items": []}
 
