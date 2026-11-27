@@ -33,6 +33,7 @@ SHOPPING_VERB = re.compile(r"\b(?:прода[её]те|купить|ищу)\b", 
 ASSORTMENT = re.compile(
     r"\b(?:ассортимент\w*|категори\w+\s+товар\w*)\b"
     r"|\bчто\b.{0,40}\b(?:прода[её]те|прода[её]тся|продать|купить)\b"
+    r"|^(?:а\s+)?что\b.{0,50}\b(?:заказать|заказывают)\b"
     r"|\bкакие\s+(?:товары|продукты|категории)\b"
     r"|^(?:(?:покажите|назовите)\s+)?(?:(?:другие|все|ещ[её])\s+)?категории[?!.]*$",
     re.IGNORECASE,
@@ -51,10 +52,22 @@ RECHECK = re.compile(r"\b(?:если\s+подумать|перепровер\w*|
 TYPED_QUESTION_MARK = re.compile(
     r"\b(есть|какие|прода[её]те|купить|сколько|стоит)7\s*$", re.IGNORECASE
 )
+JOINED_QUESTION_WORDS = re.compile(r"\b(что|где|как)(у|вы|мне|вам)\b", re.IGNORECASE)
+GENERIC_SEARCH_WORDS = {
+    "брать", "взять", "выбрать", "есть", "заказать", "ищу", "купить", "можно",
+    "мочь", "можете", "могу", "получить", "продавать", "продаете", "продаёте",
+    "продать", "товар", "товары", "чего", "чем", "хочу",
+}
+ORDINAL_CATEGORY = re.compile(
+    r"\b(перв\w*|втор\w*|треть\w*|четв[её]рт\w*|пят\w*|шест\w*|седьм\w*|восьм\w*)"
+    r"\s+(?:категори\w*|вариант\w*|пункт\w*)\b", re.IGNORECASE
+)
+ORDINAL_PREFIXES = ("перв", "втор", "треть", "четверт", "пят", "шест", "седьм", "восьм")
 
 
 def normalize_question(message):
-    return TYPED_QUESTION_MARK.sub(r"\1?", " ".join(message.split()))
+    text = JOINED_QUESTION_WORDS.sub(r"\1 \2", " ".join(message.split()))
+    return TYPED_QUESTION_MARK.sub(r"\1?", text)
 
 
 def clarify_reference(message):
@@ -128,6 +141,21 @@ def category_mentioned(message, categories):
     return matches[0] if len(matches) == 1 else None
 
 
+def category_by_position(message, dialogue, categories):
+    selection = ORDINAL_CATEGORY.search(message)
+    if not selection:
+        return None
+    ordinal = selection[1].casefold().replace("ё", "е")
+    index = next(i for i, prefix in enumerate(ORDINAL_PREFIXES) if ordinal.startswith(prefix))
+    for turn in reversed(dialogue):
+        if turn.role != "assistant":
+            continue
+        displayed = [line[2:].strip() for line in turn.content.splitlines() if line.startswith("• ")]
+        if displayed and all(category in categories for category in displayed):
+            return displayed[index] if index < len(displayed) else None
+    return None
+
+
 def show_categories(categories):
     if not categories:
         return {"reply": "Сейчас не удалось получить список категорий из каталога.", "items": []}
@@ -171,6 +199,10 @@ async def semantic_fallback(connection, message, history, dialogue=()):
         return None
     categories = await list_catalog_categories(connection, limit=16)
     intent = await interpret_locally(message, history, categories, dialogue)
+    if category := category_by_position(message, dialogue, categories):
+        return await show_category(connection, category)
+    if ORDINAL_CATEGORY.search(message):
+        return {"reply": "Не смог определить этот пункт в предыдущем списке. Напишите название категории.", "items": []}
     matches = matching_categories(message, categories)
     if len(matches) == 1:
         return await show_category(connection, matches[0])
@@ -188,9 +220,13 @@ async def semantic_fallback(connection, message, history, dialogue=()):
         return await show_category(connection, intent.subject)
     if intent.action == "search":
         literal = set(category_tokens(" ".join([*history[-4:], message])))
-        subject = intent.subject.strip()
+        subject = intent.subject.strip().rstrip("?!.")
+        words = re.findall(r"[^\W_]+", subject.casefold())
         terms = set(category_tokens(subject))
-        if terms and terms <= literal and not PRICE_QUESTION.search(message):
+        concrete_words = set(words) - CATEGORY_FILLERS - GENERIC_SEARCH_WORDS
+        if (concrete_words and terms <= literal
+                and not any(word in GENERIC_SEARCH_WORDS for word in words)
+                and not PRICE_QUESTION.search(message)):
             return await search_products(connection, subject)
         return {"reply": "Уточните название или артикул товара, который нужно проверить.", "items": []}
     if intent.action == "clarify":
