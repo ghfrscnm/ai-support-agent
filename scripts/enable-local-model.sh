@@ -19,7 +19,7 @@ for attempt in {1..12}; do
 done
 compose exec -T ollama ollama pull qwen2.5:1.5b
 compose up -d --no-deps app
-curl -fsS --retry 12 --retry-connrefused http://127.0.0.1:8000/health
+curl -fsS --retry 12 --retry-all-errors --retry-delay 2 --max-time 5 http://127.0.0.1:8000/health
 printf '\n'
 compose exec -T app python - <<'PY'
 import asyncio
