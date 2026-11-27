@@ -28,7 +28,7 @@ from .invoices import (
     InvoiceRequestConflict, ManagerConversationMissing, existing_invoice, invoice_fingerprint, save_invoice,
 )
 from .quote import catalog_price, make_quote_pdf
-from .reviewer_access import COOKIE_NAME, reviewer_session, valid_reviewer_session
+from .reviewer_access import COOKIE_NAME, reviewer_session, reviewer_visibility_start, valid_reviewer_session
 from .semantic_router import DialogueTurn
 from .store_card import fetch_store_card
 
@@ -43,21 +43,27 @@ def require_manager(
     request: Request,
     credentials: Annotated[HTTPBasicCredentials | None, Depends(manager_auth)],
 ):
-    if valid_reviewer_session(request.cookies.get(COOKIE_NAME)):
-        return
-    valid = False
     if credentials is not None:
         for prefix in ("MANAGER", "REVIEWER"):
             username = os.environ.get(f"{prefix}_USERNAME", "")
             password = os.environ.get(f"{prefix}_PASSWORD", "")
             user_matches = compare_digest(credentials.username.encode(), username.encode())
             password_matches = compare_digest(credentials.password.encode(), password.encode())
-            valid = valid or bool(username and password and user_matches and password_matches)
-    if not valid:
-        raise HTTPException(
-            status_code=401, detail="Manager authentication required",
-            headers={"WWW-Authenticate": "Basic"},
-        )
+            if username and password and user_matches and password_matches:
+                return prefix.casefold()
+    if valid_reviewer_session(request.cookies.get(COOKIE_NAME)):
+        return "reviewer"
+    raise HTTPException(
+        status_code=401, detail="Manager authentication required",
+        headers={"WWW-Authenticate": "Basic"},
+    )
+
+
+def manager_visibility(role: Annotated[str, Depends(require_manager)]):
+    try:
+        return reviewer_visibility_start(role)
+    except ValueError:
+        raise HTTPException(status_code=503, detail="Reviewer data scope is unavailable") from None
 
 @app.get("/")
 def root():
@@ -318,41 +324,46 @@ def manager_page():
     return HTMLResponse(templates.get_template("manager.html").render(title="Обращения менеджеру"))
 
 
-@app.get("/manager/escalations", dependencies=[Depends(require_manager)])
-async def get_manager_queue(response: Response):
+@app.get("/manager/escalations")
+async def get_manager_queue(response: Response, visible_from=Depends(manager_visibility)):
     response.headers["Cache-Control"] = "no-store"
     async with catalog_connection() as connection:
-        return {"items": await manager_queue(connection)}
+        return {"items": await manager_queue(connection, visible_from)}
 
 
-@app.get("/manager/invoices/{invoice_id}", dependencies=[Depends(require_manager)])
-async def download_saved_invoice(invoice_id: UUID):
+@app.get("/manager/invoices/{invoice_id}")
+async def download_saved_invoice(invoice_id: UUID, visible_from=Depends(manager_visibility)):
     async with catalog_connection() as connection:
-        pdf = await connection.fetchval("SELECT document FROM support_invoices WHERE id = $1", invoice_id)
+        pdf = await connection.fetchval("""
+            SELECT i.document FROM support_invoices i LEFT JOIN escalations e ON e.id = i.escalation_id
+            WHERE i.id = $1 AND ($2::timestamptz IS NULL OR (i.created_at >= $2 AND e.created_at >= $2))
+        """, invoice_id, visible_from)
     if pdf is None:
         raise HTTPException(status_code=404, detail="Invoice not found")
     return invoice_pdf_response(pdf)
 
 
-@app.get("/manager/invoices", dependencies=[Depends(require_manager)], include_in_schema=False)
-async def invoice_register():
+@app.get("/manager/invoices", include_in_schema=False)
+async def invoice_register(visible_from=Depends(manager_visibility)):
     async with catalog_connection() as connection:
         rows = await connection.fetch("""
-            SELECT id, offer_name, to_char(created_at AT TIME ZONE 'Asia/Yekaterinburg', 'DD.MM.YYYY HH24:MI') AS created
-            FROM support_invoices ORDER BY created_at DESC, id DESC LIMIT 100
-        """)
+            SELECT i.id, i.offer_name, to_char(i.created_at AT TIME ZONE 'Asia/Yekaterinburg', 'DD.MM.YYYY HH24:MI') AS created
+            FROM support_invoices i LEFT JOIN escalations e ON e.id = i.escalation_id
+            WHERE $1::timestamptz IS NULL OR (i.created_at >= $1 AND e.created_at >= $1)
+            ORDER BY i.created_at DESC, i.id DESC LIMIT 100
+        """, visible_from)
     return HTMLResponse(
         templates.get_template("invoice-register.html").render(invoices=rows),
         headers={"Cache-Control": "no-store"},
     )
 
 
-@app.post("/manager/escalations/{escalation_id}/reply", dependencies=[Depends(require_manager)])
-async def post_manager_reply(escalation_id: int, request: ManagerReply):
+@app.post("/manager/escalations/{escalation_id}/reply")
+async def post_manager_reply(escalation_id: int, request: ManagerReply, visible_from=Depends(manager_visibility)):
     reply = request.reply.strip()
     if not reply:
         raise HTTPException(status_code=422, detail="Reply is empty")
     async with catalog_connection() as connection:
-        if not await answer_escalation(connection, escalation_id, reply):
+        if not await answer_escalation(connection, escalation_id, reply, visible_from):
             raise HTTPException(status_code=409, detail="Escalation is no longer open")
     return {"status": "answered"}

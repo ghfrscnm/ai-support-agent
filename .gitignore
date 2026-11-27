@@ -2,6 +2,7 @@
 .env.public
 .env.telegram
 .env.review-link
+.env.review-scope
 __pycache__/
 *.pyc
 .venv/

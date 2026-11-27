@@ -17,6 +17,8 @@ services:
     env_file:
       - path: ./.env.review-link
         required: false
+      - path: ./.env.review-scope
+        required: false
     environment:
       REVIEWER_USERNAME: ${REVIEWER_USERNAME:-}
       REVIEWER_PASSWORD: ${REVIEWER_PASSWORD:-}

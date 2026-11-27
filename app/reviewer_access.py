@@ -1,5 +1,6 @@
 """Exchange a private demo link for a short-lived reviewer session."""
 
+from datetime import datetime
 import hmac
 import os
 import re
@@ -43,3 +44,13 @@ def valid_reviewer_session(cookie):
         return False
     signature = hmac.digest(settings[0], f"demo-review:{expires}".encode(), "sha256").hex()
     return hmac.compare_digest(signature, match[2])
+
+
+def reviewer_visibility_start(role):
+    value = os.environ.get("REVIEWER_VISIBLE_FROM", "")
+    if role != "reviewer" or not value:
+        return None
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("Reviewer cutoff requires a time zone")
+    return parsed

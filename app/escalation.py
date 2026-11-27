@@ -64,7 +64,7 @@ async def create_escalation(connection, token, message, history, handoff: Handof
         """, conversation, token, handoff.summary, message, handoff.reason)
 
 
-async def manager_queue(connection):
+async def manager_queue(connection, visible_from=None):
     rows = await connection.fetch("""
         SELECT id, summary, wants, reason, created_at,
                ARRAY(SELECT i.id FROM support_invoices i WHERE i.escalation_id = escalations.id
@@ -75,20 +75,20 @@ async def manager_queue(connection):
                        AND (m.role = 'user' OR (m.role = 'manager' AND c.status = 'manager'))
                      ORDER BY m.id) AS context
         FROM escalations
-        WHERE status = 'open'
+        WHERE status = 'open' AND ($1::timestamptz IS NULL OR created_at >= $1)
         ORDER BY created_at, id
         LIMIT 50
-    """)
+    """, visible_from)
     return [dict(row) for row in rows]
 
 
-async def answer_escalation(connection, escalation_id, answer):
+async def answer_escalation(connection, escalation_id, answer, visible_from=None):
     async with connection.transaction():
         conversation = await connection.fetchval("""
             UPDATE escalations SET manager_reply = $2, status = 'answered', answered_at = now()
-            WHERE id = $1 AND status = 'open'
+            WHERE id = $1 AND status = 'open' AND ($3::timestamptz IS NULL OR created_at >= $3)
             RETURNING conversation_id
-        """, escalation_id, answer)
+        """, escalation_id, answer, visible_from)
         if conversation is None:
             return False
         await connection.execute("""
