@@ -27,6 +27,7 @@ from .escalation import (
 from .invoices import (
     InvoiceRequestConflict, ManagerConversationMissing, existing_invoice, invoice_fingerprint, save_invoice,
 )
+from .order_status import order_status_reply
 from .quote import catalog_price, make_quote_pdf
 from .reviewer_access import COOKIE_NAME, reviewer_session, reviewer_visibility_start, valid_reviewer_session
 from .semantic_router import DialogueTurn
@@ -273,6 +274,9 @@ async def decide_chat_response(connection, request):
                      "Если хотите запросить конкретную скидку, напишите процент.",
             "items": [],
         }
+    if not request.offer_id:
+        if order_reply := order_status_reply(request.message, request.history):
+            return order_reply
     card = None
     if request.offer_id:
         card = await get_catalog_offer(connection, request.offer_id)
