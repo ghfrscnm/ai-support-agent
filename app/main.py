@@ -27,7 +27,7 @@ from .escalation import (
 from .invoices import (
     InvoiceRequestConflict, ManagerConversationMissing, existing_invoice, invoice_fingerprint, save_invoice,
 )
-from .order_status import order_status_reply
+from .order_status import create_demo_order, issue_demo_key, order_status_reply
 from .quote import catalog_price, make_quote_pdf
 from .reviewer_access import COOKIE_NAME, reviewer_session, reviewer_visibility_start, valid_reviewer_session
 from .semantic_router import DialogueTurn
@@ -275,7 +275,7 @@ async def decide_chat_response(connection, request):
             "items": [],
         }
     if not request.offer_id:
-        if order_reply := order_status_reply(request.message, request.history):
+        if order_reply := await order_status_reply(connection, request.message, request.history):
             return order_reply
     card = None
     if request.offer_id:
@@ -333,6 +333,36 @@ async def get_manager_queue(response: Response, visible_from=Depends(manager_vis
     response.headers["Cache-Control"] = "no-store"
     async with catalog_connection() as connection:
         return {"items": await manager_queue(connection, visible_from)}
+
+
+@app.get("/manager/demo-orders", include_in_schema=False)
+async def demo_orders_page(visible_from=Depends(manager_visibility)):
+    async with catalog_connection() as connection:
+        orders = await connection.fetch("""
+            SELECT number, license_key FROM demo_orders
+            WHERE $1::timestamptz IS NULL OR created_at >= $1
+            ORDER BY created_at DESC, number DESC LIMIT 20
+        """, visible_from)
+    return HTMLResponse(
+        templates.get_template("demo-orders.html").render(orders=orders),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+class DemoOrderAction(BaseModel):
+    number: str | None = Field(default=None, pattern=r"^DEMO-(?:[A-F0-9]{12}|[0-9]{4})$")
+
+
+@app.post("/manager/demo-orders")
+async def update_demo_order(action: DemoOrderAction, response: Response, visible_from=Depends(manager_visibility)):
+    response.headers["Cache-Control"] = "no-store"
+    async with catalog_connection() as connection:
+        if action.number is None:
+            return {"number": await create_demo_order(connection), "status": "processing"}
+        key = await issue_demo_key(connection, action.number, visible_from)
+        if key is None:
+            raise HTTPException(status_code=404, detail="Demo order not found")
+        return {"number": action.number, "status": "issued", "key": key}
 
 
 @app.get("/manager/invoices/{invoice_id}")

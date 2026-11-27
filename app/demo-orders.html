@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Тестовые заказы</title>
+    <style>
+        body { font: 16px/1.55 system-ui, sans-serif; color: #172333; background: #f4f6f9; }
+        main { max-width: 740px; margin: auto; padding: 18px; }
+        ul { padding: 0; list-style: none; }
+        li { padding: 12px 16px; margin-block: 8px; background: white; border-radius: 10px; overflow-wrap: anywhere; }
+        button { font: inherit; color: white; background: #214596; padding: 8px 12px; border: 0; border-radius: 6px; cursor: pointer; }
+        button:disabled { opacity: .65; cursor: wait; }
+    </style>
+</head>
+<body>
+<main>
+    <a href="/manager">К обращениям</a>
+    <h1>Тестовые заказы</h1>
+    <p>Создайте заказ и отправьте его номер в <a href="/chat" target="_blank" rel="noopener">клиентском чате</a>.
+        Выдайте тестовый ключ и повторите запрос по тому же номеру.</p>
+    <button type="button" data-create-order>Создать тестовый заказ</button>
+    <p id="error" role="alert" hidden>Действие не выполнено. Попробуйте ещё раз.</p>
+    {% if orders %}
+    <ul>
+        {% for order in orders %}
+        <li>
+            <strong>{{ order.number }}</strong>
+            {% if order.license_key %}
+            <div>Ключ выдан · <code>{{ order.license_key }}</code></div>
+            {% else %}
+            <p>В обработке</p>
+            <button type="button" data-order-number="{{ order.number }}">Выдать тестовый ключ</button>
+            {% endif %}
+        </li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p>Тестовых заказов пока нет.</p>
+    {% endif %}
+</main>
+<script>
+    document.querySelectorAll("[data-create-order], [data-order-number]").forEach(button => {
+        button.addEventListener("click", async () => {
+            button.disabled = true;
+            document.querySelector("#error").hidden = true;
+            try {
+                const response = await fetch("/manager/demo-orders", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({number: button.dataset.orderNumber ?? null})
+                });
+                if (!response.ok) throw new Error("Order action failed");
+                window.location.reload();
+            } catch {
+                document.querySelector("#error").hidden = false;
+                button.disabled = false;
+            }
+        });
+    });
+</script>
+</body>
+</html>
