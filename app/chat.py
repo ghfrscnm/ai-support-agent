@@ -80,20 +80,49 @@ def matches_product_name(card, query):
     return bool(terms) and (set(terms) <= set(name) or set(terms) <= set(category))
 
 
-def category_mentioned(message, categories):
-    def tokens(text):
-        # Capitalized ПО is the abbreviation; lowercase «по» is usually a preposition.
-        text = re.sub(r"\bПО\b", "программное обеспечение", text)
-        return " ".join(re.findall(r"[^\W_]+", text.casefold()))
+CATEGORY_FILLERS = {
+    "а", "в", "вы", "для", "за", "и", "из", "или", "как", "какие", "мне",
+    "на", "о", "по", "про", "с", "у", "что", "это", "есть", "интересует", "покажите",
+}
+CATEGORY_ENDING = re.compile(r"(?:иями|ами|ями|ого|ему|ыми|ими|ах|ях|ов|ев|ей|а|ы|и|у|е|я)$")
 
-    question = f" {tokens(message)} "
-    matches = [category for category in categories if f" {tokens(category)} " in question]
-    return max(matches, key=len, default=None)
+
+def category_tokens(text):
+    # Lowercase «по» is a preposition. Uppercase ПО abbreviates software.
+    text = re.sub(r"\bПО\b", "программное обеспечение", text)
+    return [
+        CATEGORY_ENDING.sub("", word) if len(word) >= 5 else word
+        for word in re.findall(r"[^\W_]+", text.casefold()) if word not in CATEGORY_FILLERS
+    ]
+
+
+def category_mentioned(message, categories):
+    question = category_tokens(message)
+    if not question:
+        return None
+    question_words = set(question)
+    candidates = []
+    for category in categories:
+        words = category_tokens(category)
+        if not words:
+            continue
+        if f" {' '.join(words)} " in f" {' '.join(question)} ":
+            score = (2, len(words))
+        elif question_words <= set(words):
+            score = (1, len(question_words))
+        else:
+            continue
+        candidates.append((score, category))
+    if not candidates:
+        return None
+    best = max(score for score, _ in candidates)
+    matches = [category for score, category in candidates if score == best]
+    return matches[0] if len(matches) == 1 else None
 
 
 async def reply_to_purchase_query(connection, message, history):
     short_follow_up = SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,"))
-    discussing_assortment = any(ASSORTMENT.search(turn) for turn in history[-2:])
+    discussing_assortment = any(ASSORTMENT.search(turn) for turn in history)
     discussing_products = any(
         UNSPECIFIED_PRODUCTS.fullmatch(turn.strip().rstrip("?!.,")) for turn in history[-2:]
     )
