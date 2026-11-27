@@ -32,10 +32,20 @@ SHOPPING_VERB = re.compile(r"\b(?:прода[её]те|купить|ищу)\b", 
 ASSORTMENT = re.compile(
     r"\b(?:ассортимент\w*|категори\w+\s+товар\w*)\b"
     r"|\bчто\b.{0,40}\b(?:прода[её]те|прода[её]тся|продать|купить)\b"
-    r"|\bкакие\s+(?:товары|продукты|категории)\b",
+    r"|\bкакие\s+(?:товары|продукты|категории)\b"
+    r"|^(?:(?:покажите|назовите)\s+)?(?:(?:другие|все|ещ[её])\s+)?категории[?!.]*$",
     re.IGNORECASE,
 )
 SHORT_ASSORTMENT = re.compile(r"^(?:а\s+)?каки[её]\s*$", re.IGNORECASE)
+UNRESOLVED_REFERENCE = re.compile(
+    r"^(?:а\s+)?(?:(?:что\s+насч[её]т|покажите|какие)\s+)?"
+    r"(?:остальн\w*|другие|ещ[её]|те|другой\s+вариант)$",
+    re.IGNORECASE,
+)
+UNSPECIFIED_PRODUCTS = re.compile(
+    r"^(?:(?:покажите|интересуют)\s+)?(?:(?:другие|ещ[её])\s+)?(?:товары|варианты|примеры)$",
+    re.IGNORECASE,
+)
 RECHECK = re.compile(r"\b(?:если\s+подумать|перепровер\w*|провер\w*\s+ещ[её]\s+раз)\b", re.IGNORECASE)
 TYPED_QUESTION_MARK = re.compile(
     r"\b(есть|какие|прода[её]те|купить|сколько|стоит)7\s*$", re.IGNORECASE
@@ -44,6 +54,15 @@ TYPED_QUESTION_MARK = re.compile(
 
 def normalize_question(message):
     return TYPED_QUESTION_MARK.sub(r"\1?", " ".join(message.split()))
+
+
+def clarify_reference(message):
+    text = message.rstrip("?!., ").strip()
+    if UNRESOLVED_REFERENCE.fullmatch(text):
+        return {"reply": "Вы про другие категории или про другие товары в какой-то категории?", "items": []}
+    if UNSPECIFIED_PRODUCTS.fullmatch(text):
+        return {"reply": "Из какой категории показать товары? Напишите её название.", "items": []}
+    return None
 
 
 def purchase_query(message):
@@ -75,6 +94,9 @@ def category_mentioned(message, categories):
 async def reply_to_purchase_query(connection, message, history):
     short_follow_up = SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,"))
     discussing_assortment = any(ASSORTMENT.search(turn) for turn in history[-2:])
+    discussing_products = any(
+        UNSPECIFIED_PRODUCTS.fullmatch(turn.strip().rstrip("?!.,")) for turn in history[-2:]
+    )
     if ASSORTMENT.search(message) or (short_follow_up and discussing_assortment):
         categories = await list_catalog_categories(connection, limit=8 if short_follow_up else 5)
         if categories:
@@ -87,7 +109,7 @@ async def reply_to_purchase_query(connection, message, history):
         return {"reply": "Сейчас не удалось получить список категорий из каталога.", "items": []}
 
     query = purchase_query(message)
-    if discussing_assortment and not RECHECK.search(message):
+    if (discussing_assortment or discussing_products) and not RECHECK.search(message):
         categories = await list_catalog_categories(connection)
         if category := category_mentioned(message, categories):
             cards = await category_examples(connection, category)
@@ -146,6 +168,8 @@ def unconfirmed_price(product, count, wholesale=False, variant="", checked="ка
 
 async def reply_about_card(connection, card, message, history=()):
     message = normalize_question(message)
+    if clarification := clarify_reference(message):
+        return clarification
     if ASSORTMENT.search(message) or (SHOPPING_VERB.search(message) and purchase_query(message)):
         return await reply_to_message(connection, message, history)
     if SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,")) and any(
@@ -176,6 +200,8 @@ async def reply_about_card(connection, card, message, history=()):
 
 async def reply_to_message(connection, message, history=()):
     message = normalize_question(message)
+    if clarification := clarify_reference(message):
+        return clarification
     if ASSORTMENT.search(message):
         return await reply_to_purchase_query(connection, message, history)
     named_product = bool(PRODUCT.search(message))
