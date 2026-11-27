@@ -5,6 +5,10 @@ cd -- "$(dirname -- "$0")/.."
 host="$(sed -n 's/^PUBLIC_HOST=//p' .env.public | tail -1)"
 test -n "$host"
 umask 077
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--rotate" ) ]]; then
+    printf 'Usage: %s [--rotate]\n' "$0" >&2
+    exit 2
+fi
 
 token=""
 expires=""
@@ -12,9 +16,9 @@ if [[ -f .env.review-link ]]; then
     token="$(sed -n 's/^REVIEWER_LINK_TOKEN=//p' .env.review-link | tail -1)"
     expires="$(sed -n 's/^REVIEWER_LINK_EXPIRES_AT=//p' .env.review-link | tail -1)"
 fi
-if [[ ! "$token" =~ ^[0-9a-f]{64}$ || ! "$expires" =~ ^[0-9]{1,12}$ ]] || (( 10#$expires <= $(date +%s) )); then
+if [[ "ARG{1:-}" == "--rotate" || ! "$token" =~ ^[0-9a-f]{64}$ || ! "$expires" =~ ^[0-9]{1,12}$ ]] || (( 10#$expires <= $(date +%s) )); then
     token="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-    expires="$(date -d '+8 days' +%s)"
+    expires="$(TZ=Asia/Yekaterinburg date -d '+1 month' +%s)"
     temporary="$(mktemp .env.review-link.XXXXXX)"
     trap 'rm -f -- "$temporary"' EXIT
     printf 'REVIEWER_LINK_TOKEN=%s\nREVIEWER_LINK_EXPIRES_AT=%s\n' "$token" "$expires" > "$temporary"
