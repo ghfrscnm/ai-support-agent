@@ -340,6 +340,33 @@ def document_options(cards, invoice=False):
     return {"reply": "\n".join([prompt, *(describe_card(card) for card in eligible)]), "items": eligible}
 
 
+async def next_mdaemon_package(connection, count, renewal, variant):
+    cards = await search_catalog(connection, "MDaemon Messaging Server", limit=50)
+    larger = []
+    for card in cards:
+        name = card["name"]
+        capacity = seat_count(name)
+        if (
+            "mdaemon messaging server" in name.casefold() and capacity
+            and int(capacity) > int(count) and catalog_price(card) is not None
+            and (not variant or bool(RENEWAL.search(name)) == renewal)
+        ):
+            larger.append((int(capacity), card))
+    if not larger:
+        return None
+    next_capacity = min(capacity for capacity, _ in larger)
+    options = [describe_card(card) for capacity, card in larger if capacity == next_capacity]
+    return {
+        "reply": "\n".join([
+            f"Отдельного пакета MDaemon на {count} пользователей в каталоге не нашёл.",
+            f"Ближайший доступный пакет рассчитан на {next_capacity} пользователей.",
+            *options,
+            f"Если подходит пакет на {next_capacity} пользователей, напишите «на {next_capacity}».",
+        ]),
+        "items": [],
+    }
+
+
 def unconfirmed_price(product, count, wholesale=False, variant="", checked="каталог"):
     display_count = f"{int(count):,}".replace(",", " ")
     scope = f"{product} на {display_count} пользователей"
@@ -461,6 +488,9 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
         if seat_count(card["name"]) == count and "mdaemon messaging server" in card["name"].casefold()
     ]
     variant = "продление" if renewal else "новая лицензия" if new_license else ""
+    if not items and not (product_delivery or WHOLESALE.search(message)):
+        if alternative := await next_mdaemon_package(connection, count, renewal, variant):
+            return alternative
     if PRICE_QUESTION.search(message):
         matching = [
             card for card in items
