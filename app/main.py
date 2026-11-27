@@ -15,7 +15,8 @@ from pydantic import BaseModel, Field
 from .catalog import connect_catalog, get_catalog_offer, search_catalog
 from .chat import reply_about_card, reply_to_message
 from .escalation import (
-    Handoff, answer_escalation, create_escalation, customer_status, manager_queue, requested_discount,
+    Handoff, answer_escalation, create_escalation, customer_status, manager_queue, mentions_discount,
+    requested_discount, requests_manager,
 )
 from .quote import catalog_price, make_quote_pdf
 from .semantic_router import DialogueTurn
@@ -128,15 +129,27 @@ async def chat(request: ChatMessage):
 
 async def decide_chat_response(connection, request):
     discount = requested_discount(request.message)
+    if discount is not None and discount > 5:
+        return Handoff(
+            f"Клиент запросил скидку {discount.normalize():f}%.",
+            "Запрошенная скидка превышает 5%.",
+            "Передал запрос по скидке менеджеру.",
+        )
+    if requests_manager(request.message):
+        return Handoff(
+            "Клиент просит связаться с менеджером.",
+            "Клиент явно попросил подключить сотрудника.",
+            "Позвал менеджера.",
+        )
     if discount is not None:
-        if discount > 5:
-            return Handoff(
-                f"Клиент запросил скидку {discount.normalize():f}%.",
-                "Запрошенная скидка превышает 5%.",
-                "Передал запрос по скидке менеджеру.",
-            )
         return {
             "reply": "Скидку можно применить после проверки условий клиента. Пока она не подтверждена.",
+            "items": [],
+        }
+    if mentions_discount(request.message):
+        return {
+            "reply": "Подтверждённого размера скидки у меня нет. "
+                     "Если хотите запросить конкретную скидку, напишите процент.",
             "items": [],
         }
     if request.offer_id:

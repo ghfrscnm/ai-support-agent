@@ -25,7 +25,7 @@ SEATS = re.compile(
 )
 RENEWAL = re.compile(r"\bпродл\w*", re.IGNORECASE)
 NEW_LICENSE = re.compile(r"\bнов\w*\s+лицензи\w*", re.IGNORECASE)
-NUMBER_ONLY = re.compile(r"[1-9]\d{0,5}")
+SHORT_HEADCOUNT = re.compile(r"(?:на\s+)?([1-9]\d{0,5})[?.!]*", re.IGNORECASE)
 PRICE_QUESTION = re.compile(r"\b(?:цен\w*|стоит|стоимост\w*|оптом|оптов\w*)\b", re.IGNORECASE)
 WHOLESALE = re.compile(r"\bопт(?:ом|ов\w*)\b", re.IGNORECASE)
 PURCHASE_QUERY = re.compile(
@@ -253,7 +253,7 @@ async def semantic_fallback(connection, message, history, dialogue=()):
         words = re.findall(r"[^\W_]+", subject.casefold())
         terms = set(category_tokens(subject))
         concrete_words = set(words) - CATEGORY_FILLERS - GENERIC_SEARCH_WORDS
-        if (concrete_words and terms <= literal
+        if (concrete_words and not all(word.isdecimal() for word in concrete_words) and terms <= literal
                 and not any(word in GENERIC_SEARCH_WORDS for word in words)
                 and not PRICE_QUESTION.search(message)):
             return await search_products(connection, subject)
@@ -313,6 +313,13 @@ def seat_count(text):
     return re.sub(r"\s+", "", match[1]) if match else None
 
 
+def turn_headcount(text):
+    if count := seat_count(text):
+        return count
+    short = SHORT_HEADCOUNT.fullmatch(text.strip())
+    return short[1] if short else None
+
+
 def unconfirmed_price(product, count, wholesale=False, variant="", checked="каталог"):
     display_count = f"{int(count):,}".replace(",", " ")
     scope = f"{product} на {display_count} пользователей"
@@ -338,6 +345,10 @@ async def reply_about_card(connection, card, message, history=(), dialogue=()):
         ASSORTMENT.search(turn) for turn in history[-2:]
     ):
         return await reply_to_purchase_query(connection, message, history, dialogue)
+    if SHORT_HEADCOUNT.fullmatch(message):
+        if PRODUCT.search(card["name"]):
+            return await reply_to_message(connection, message, [card["name"]], dialogue)
+        return {"reply": "Вы хотите уточнить количество пользователей или число лицензий?", "items": []}
     count = seat_count(message)
     if PRICE_QUESTION.search(message) and (count or WHOLESALE.search(message)):
         if not count:
@@ -390,8 +401,7 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
 
     renewal = bool(RENEWAL.search(message))
     new_license = bool(NEW_LICENSE.search(message))
-    number = NUMBER_ONLY.fullmatch(message.strip())
-    count = seat_count(message) or (message.strip() if number else None)
+    count = turn_headcount(message)
     has_product = named_product
     if (not has_product and (count or renewal or new_license or product_delivery)) or (
         product_delivery and not count
@@ -401,13 +411,13 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
                 renewal = bool(RENEWAL.search(previous))
                 new_license = bool(NEW_LICENSE.search(previous))
             if count is None:
-                count = seat_count(previous)
-                if count is None and NUMBER_ONLY.fullmatch(previous.strip()):
-                    count = previous.strip()
+                count = turn_headcount(previous)
             if PRODUCT.search(previous):
                 has_product = True
                 break
     if not has_product:
+        if SHORT_HEADCOUNT.fullmatch(message):
+            return {"reply": "Для какого продукта или задачи нужно это количество?", "items": []}
         return await reply_to_purchase_query(connection, message, history, dialogue)
     if not count:
         return {"reply": "На сколько пользователей нужна лицензия MDaemon?", "items": []}

@@ -7,6 +7,20 @@ import re
 
 DISCOUNT = re.compile(r"\b(?:скидк\w*|дисконт\w*)\b", re.IGNORECASE)
 PERCENT = re.compile(r"(?<![\d,.\-])(\d{1,6}(?:[,.]\d{1,6})?)\s*(?:%|процент\w*)", re.IGNORECASE)
+MANAGER = r"(?:менеджер|оператор|сотрудник)\w*"
+HUMAN_REQUEST = re.compile(
+    rf"\b(?:позов\w*|подключ\w*|приглас\w*|соедин\w*|переключ\w*|переда\w*|хочу\s+(?:поговорить|связаться))\b"
+    rf"[^.!?]{{0,45}}\b{MANAGER}\b|\b(?:нужен|нужна)\s+{MANAGER}\b",
+    re.IGNORECASE,
+)
+
+
+def requests_manager(message):
+    return bool(HUMAN_REQUEST.search(message))
+
+
+def mentions_discount(message):
+    return bool(DISCOUNT.search(message))
 
 
 @dataclass(frozen=True)
