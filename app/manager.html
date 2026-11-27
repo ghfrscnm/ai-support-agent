@@ -19,7 +19,7 @@
 </head>
 <body>
 <main>
-    <header><h1>{{ title }}</h1><button id="notifications" type="button" hidden>Включить уведомления</button></header>
+    <header><h1>{{ title }}</h1><a href="/manager/invoices">Сохранённые счета</a><button id="notifications" type="button" hidden>Включить уведомления</button></header>
     <p id="status" role="status"></p>
     <p id="activity" role="status"></p>
     <section id="queue" aria-label="Открытые обращения"></section>
@@ -46,10 +46,10 @@
         cards.delete(id);
     }
 
-    function showNotification(count) {
+    function showNotification(count, title = "Новые обращения") {
         if (!document.hidden || globalThis.Notification?.permission !== "granted") return;
         try {
-            const notification = new Notification("Новые обращения", {body: "В очереди появилось: " + count});
+            const notification = new Notification(title, {body: "В очереди появилось: " + count});
             notification.onclick = () => {
                 window.focus();
                 notification.close();
@@ -79,6 +79,19 @@
         element.textContent = text;
         parent.append(element);
         return element;
+    }
+
+    function updateInvoices(card, invoices = []) {
+        let added = 0;
+        for (const id of invoices) {
+            if (card.invoices.has(id)) continue;
+            card.invoices.add(id);
+            const line = appendText(card.attachments, "p", "");
+            const link = appendText(line, "a", "Скачать счёт PDF");
+            link.href = "/manager/invoices/" + encodeURIComponent(id);
+            added += 1;
+        }
+        return added;
     }
 
     function renderTicket(ticket) {
@@ -127,7 +140,11 @@
                 send.disabled = false;
             }
         });
-        return {element: article, transcript};
+        const attachments = appendText(article, "section", "");
+        attachments.setAttribute("aria-label", "Счета клиента");
+        const card = {element: article, transcript, attachments, invoices: new Set()};
+        updateInvoices(card, ticket.invoices);
+        return card;
     }
 
     async function loadQueue() {
@@ -148,10 +165,12 @@
             }
             const batch = document.createDocumentFragment();
             let added = 0;
+            let invoicesAdded = 0;
             for (const ticket of active) {
                 if (cards.has(ticket.id)) {
-                    const {transcript} = cards.get(ticket.id);
-                    transcript.textContent = ticket.context.join("\n");
+                    const card = cards.get(ticket.id);
+                    card.transcript.textContent = ticket.context.join("\n");
+                    invoicesAdded += updateInvoices(card, ticket.invoices);
                     continue;
                 }
                 const card = renderTicket(ticket);
@@ -164,6 +183,10 @@
             if (loaded && added) {
                 activity.textContent = "Новые обращения: " + added;
                 showNotification(added);
+            }
+            if (loaded && invoicesAdded) {
+                activity.textContent = "Новые счета в открытых обращениях: " + invoicesAdded;
+                showNotification(invoicesAdded, "Новые счета");
             }
             loaded = true;
         } catch {

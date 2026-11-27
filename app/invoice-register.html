@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Сохранённые счета</title>
+    <style>
+        body { font: 16px/1.6 system-ui, sans-serif; color: #172333; background: #f4f6f9; }
+        main { max-width: 740px; margin: auto; padding: 18px; }
+        li { padding: 12px 16px; margin-block: 8px; background: white; border-radius: 10px; }
+    </style>
+</head>
+<body>
+<main>
+    <a href="/manager">К обращениям</a>
+    <h1>Сохранённые счета</h1>
+    {% if invoices %}
+    <ul>
+        {% for invoice in invoices %}
+        <li>{{ invoice.created }} · {{ invoice.offer_name }} · <a href="/manager/invoices/{{ invoice.id }}">Скачать PDF</a></li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p>Сохранённых счетов пока нет.</p>
+    {% endif %}
+</main>
+</body>
+</html>

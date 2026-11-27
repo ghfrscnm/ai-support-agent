@@ -84,6 +84,7 @@
     let retry = null;
     let selectedOffer = null;
     let documentType = "quote";
+    let invoiceRequest = null;
     let productContext = null;
     let managerToken = null;
     const quoteDialog = document.querySelector("#quote-dialog");
@@ -138,6 +139,7 @@
     function openDocument(card, type) {
         selectedOffer = card.offer_id;
         documentType = type;
+        invoiceRequest = null;
         const invoice = type === "invoice";
         quoteStatus.textContent = "";
         document.querySelector("#quote-title").textContent = invoice ? "Счёт на оплату" : "Черновик КП";
@@ -166,7 +168,15 @@
         try {
             const invoice = documentType === "invoice";
             const body = {offer_id: selectedOffer, company: companyInput.value};
-            if (invoice) body.inn = payerInn.value.trim();
+            if (invoice) {
+                body.inn = payerInn.value.trim();
+                body.manager_token = managerToken;
+                const invoiceKey = JSON.stringify(body);
+                if (!invoiceRequest || invoiceRequest.key !== invoiceKey) {
+                    invoiceRequest = {key: invoiceKey, id: requestId()};
+                }
+                body.request_id = invoiceRequest.id;
+            }
             const response = await fetch(invoice ? "/invoices" : "/quotes", {
                 method: "POST",
                 headers: {"Content-Type": "application/json"},
@@ -182,6 +192,12 @@
             link.remove();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
             quoteDialog.close();
+            if (invoice) {
+                invoiceRequest = null;
+                companyInput.value = "";
+                payerInn.value = "";
+                status.textContent = "Счёт сохранён и передан менеджеру.";
+            }
         } catch {
             quoteStatus.textContent = "Не удалось сформировать PDF. Проверьте цену позиции и заполненные поля.";
         } finally {

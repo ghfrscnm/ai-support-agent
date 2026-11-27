@@ -20,6 +20,9 @@ from .escalation import (
     Handoff, answer_escalation, append_to_manager_chat, create_escalation, customer_status, manager_queue, mentions_discount,
     requested_discount, requests_manager,
 )
+from .invoices import (
+    InvoiceRequestConflict, ManagerConversationMissing, existing_invoice, invoice_fingerprint, save_invoice,
+)
 from .quote import catalog_price, make_quote_pdf
 from .semantic_router import DialogueTurn
 from .store_card import fetch_store_card
@@ -105,6 +108,8 @@ class InvoiceRequest(BaseModel):
     offer_id: str = Field(min_length=1, max_length=100)
     company: str = Field(min_length=1, max_length=200)
     inn: str = Field(pattern=r"^(?:[0-9]{10}|[0-9]{12})$")
+    request_id: UUID | None = None
+    manager_token: UUID | None = None
 
 
 async def payable_offer(offer_id):
@@ -142,11 +147,27 @@ async def invoice_preview(offer_id: str = Query(min_length=1, max_length=100)):
 async def create_invoice(request: InvoiceRequest):
     if not request.company.strip():
         raise HTTPException(status_code=422, detail="Payer name is required")
-    card, price = await payable_offer(request.offer_id)
-    store_card = await fetch_store_card(card)
-    pdf = await run_in_threadpool(
-        make_quote_pdf, card, request.company, price, store_card, payer_inn=request.inn,
-    )
+    invoice_id = request.request_id or uuid4()
+    fingerprint = invoice_fingerprint(request.offer_id, request.company.strip(), request.inn, request.manager_token)
+    try:
+        async with catalog_connection() as connection:
+            pdf = await existing_invoice(connection, invoice_id, fingerprint)
+        if pdf is None:
+            card, price = await payable_offer(request.offer_id)
+            store_card = await fetch_store_card(card)
+            pdf = await run_in_threadpool(
+                make_quote_pdf, card, request.company, price, store_card, payer_inn=request.inn,
+            )
+            async with catalog_connection() as connection:
+                pdf = await save_invoice(connection, invoice_id, fingerprint, pdf, card, request.manager_token)
+    except InvoiceRequestConflict:
+        raise HTTPException(status_code=409, detail="Invoice request identifier has already been used") from None
+    except ManagerConversationMissing:
+        raise HTTPException(status_code=404, detail="Manager conversation not found") from None
+    return invoice_pdf_response(pdf)
+
+
+def invoice_pdf_response(pdf):
     return Response(
         pdf, media_type="application/pdf",
         headers={"Content-Disposition": 'attachment; filename="invoice.pdf"', "Cache-Control": "no-store"},
@@ -227,6 +248,28 @@ async def get_manager_queue(response: Response):
     response.headers["Cache-Control"] = "no-store"
     async with catalog_connection() as connection:
         return {"items": await manager_queue(connection)}
+
+
+@app.get("/manager/invoices/{invoice_id}", dependencies=[Depends(require_manager)])
+async def download_saved_invoice(invoice_id: UUID):
+    async with catalog_connection() as connection:
+        pdf = await connection.fetchval("SELECT document FROM support_invoices WHERE id = $1", invoice_id)
+    if pdf is None:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    return invoice_pdf_response(pdf)
+
+
+@app.get("/manager/invoices", dependencies=[Depends(require_manager)], include_in_schema=False)
+async def invoice_register():
+    async with catalog_connection() as connection:
+        rows = await connection.fetch("""
+            SELECT id, offer_name, to_char(created_at AT TIME ZONE 'Asia/Yekaterinburg', 'DD.MM.YYYY HH24:MI') AS created
+            FROM support_invoices ORDER BY created_at DESC, id DESC LIMIT 100
+        """)
+    return HTMLResponse(
+        templates.get_template("invoice-register.html").render(invoices=rows),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.post("/manager/escalations/{escalation_id}/reply", dependencies=[Depends(require_manager)])

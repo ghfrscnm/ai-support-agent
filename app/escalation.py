@@ -67,6 +67,8 @@ async def create_escalation(connection, token, message, history, handoff: Handof
 async def manager_queue(connection):
     rows = await connection.fetch("""
         SELECT id, summary, wants, reason, created_at,
+               ARRAY(SELECT i.id FROM support_invoices i WHERE i.escalation_id = escalations.id
+                     ORDER BY i.created_at, i.id) AS invoices,
                ARRAY(SELECT CASE WHEN m.role = 'manager' THEN 'Менеджер: ' || m.content ELSE m.content END
                      FROM messages m JOIN conversations c ON c.id = m.conversation_id
                      WHERE m.conversation_id = escalations.conversation_id
