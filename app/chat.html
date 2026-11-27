@@ -63,6 +63,7 @@
     const status = document.querySelector("#status");
     const button = form.querySelector("button");
     const history = [];
+    const dialogue = [];
     let retry = null;
     let selectedOffer = null;
     let productContext = null;
@@ -163,6 +164,7 @@
                 const result = await response.json();
                 if (result.status === "answered") {
                     addMessage("Менеджер" + (result.summary ? " · " + result.summary : "") + "\n" + result.reply);
+                    dialogue.push({role: "assistant", content: ("Менеджер: " + result.reply).slice(0, 1600)});
                     return;
                 }
             }
@@ -194,6 +196,7 @@
         }
         messages.append(message);
         message.scrollIntoView({block: "end"});
+        return message;
     }
 
     form.addEventListener("submit", async (event) => {
@@ -201,15 +204,23 @@
         const message = input.value.trim();
         if (!message || button.disabled) return;
         button.disabled = true;
-        input.readOnly = true;
-        status.textContent = "Готовлю ответ…";
+        status.textContent = "";
+        if (!retry || retry.message !== message || retry.offerId !== productContext) {
+            retry = {message, id: requestId(), offerId: productContext};
+            addMessage(message, true);
+        }
+        input.value = "";
+        const pending = addMessage("Готовлю ответ…");
+        let answered = false;
         let stage = "отправки запроса";
         try {
-            if (!retry || retry.message !== message) retry = {message, id: requestId()};
             const response = await fetch("/chat", {
                 method: "POST",
                 headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({message, history: history.slice(-6), request_id: retry.id, offer_id: productContext}),
+                body: JSON.stringify({
+                    message, history: history.slice(-6), dialogue: dialogue.slice(-12),
+                    request_id: retry.id, offer_id: retry.offerId,
+                }),
             });
             stage = "ответа сервера";
             if (!response.ok) {
@@ -218,11 +229,13 @@
             }
             const {reply, items, escalation_token} = await response.json();
             stage = "отображения ответа";
-            addMessage(message, true);
+            pending.remove();
             addMessage(reply);
             offerQuote(items);
             history.push(message);
-            input.value = "";
+            dialogue.push({role: "user", content: message.slice(0, 1600)},
+                {role: "assistant", content: reply.slice(0, 1600)});
+            answered = true;
             status.textContent = "";
             retry = null;
             if (escalation_token) waitForManager(escalation_token);
@@ -230,8 +243,9 @@
             console.error("Chat failed:", stage, error);
             status.textContent = "Ошибка на этапе " + stage + ". Попробуйте ещё раз.";
         } finally {
+            pending.remove();
+            if (!answered && !input.value) input.value = message;
             button.disabled = false;
-            input.readOnly = false;
             input.focus();
         }
     });

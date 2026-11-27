@@ -18,6 +18,7 @@ from .escalation import (
     Handoff, answer_escalation, create_escalation, customer_status, manager_queue, requested_discount,
 )
 from .quote import catalog_price, make_quote_pdf
+from .semantic_router import DialogueTurn
 from .store_card import fetch_store_card
 
 app = FastAPI(title="AI Support Agent")
@@ -77,6 +78,7 @@ class ChatMessage(BaseModel):
     )
     request_id: UUID | None = None
     offer_id: str | None = Field(default=None, min_length=1, max_length=100)
+    dialogue: list[DialogueTurn] = Field(default_factory=list, max_length=12)
 
 
 class ManagerReply(BaseModel):
@@ -141,8 +143,8 @@ async def decide_chat_response(connection, request):
         card = await get_catalog_offer(connection, request.offer_id)
         if card is None:
             raise HTTPException(status_code=404, detail="Offer not found")
-        return await reply_about_card(connection, card, request.message, request.history)
-    return await reply_to_message(connection, request.message, request.history)
+        return await reply_about_card(connection, card, request.message, request.history, request.dialogue)
+    return await reply_to_message(connection, request.message, request.history, request.dialogue)
 
 
 @app.post("/chat/escalations/status")

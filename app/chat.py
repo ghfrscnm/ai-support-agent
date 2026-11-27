@@ -166,10 +166,11 @@ async def search_products(connection, query):
     return {"reply": "\n".join([*lines, *(describe_card(card) for card in cards)]), "items": cards}
 
 
-async def semantic_fallback(connection, message, history):
+async def semantic_fallback(connection, message, history, dialogue=()):
     if not semantic_enabled():
         return None
     categories = await list_catalog_categories(connection, limit=16)
+    intent = await interpret_locally(message, history, categories, dialogue)
     matches = matching_categories(message, categories)
     if len(matches) == 1:
         return await show_category(connection, matches[0])
@@ -179,7 +180,6 @@ async def semantic_fallback(connection, message, history):
                      + "\n".join(f"• {category}" for category in matches[:5]),
             "items": [],
         }
-    intent = await interpret_locally(message, history, categories)
     if intent is None:
         return None
     if intent.action == "assortment":
@@ -199,13 +199,18 @@ async def semantic_fallback(connection, message, history):
             "product": "Какой товар вы имеете в виду? Можно указать название или артикул.",
             "category": "Из какой категории показать товары?",
         }.get(intent.subject, "Уточните, пожалуйста, что именно нужно узнать.")
+        question = intent.question.strip()
+        if (intent.subject != "reference" and question.endswith("?")
+                and question.count("?") == 1 and len(question.splitlines()) == 1
+                and not re.search(r"https?:|[₽%]|\d", question)):
+            prompt = question
         return {"reply": prompt, "items": []}
     if intent.action == "greeting":
         return {"reply": "Здравствуйте! Могу помочь подобрать товар или ответить на вопрос о покупке.", "items": []}
     return None
 
 
-async def reply_to_purchase_query(connection, message, history):
+async def reply_to_purchase_query(connection, message, history, dialogue=()):
     short_follow_up = SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,"))
     discussing_assortment = any(ASSORTMENT.search(turn) for turn in history)
     discussing_products = any(
@@ -229,7 +234,7 @@ async def reply_to_purchase_query(connection, message, history):
                 "items": [],
             }
     if not query:
-        if result := await semantic_fallback(connection, message, history):
+        if result := await semantic_fallback(connection, message, history, dialogue):
             return result
         return {
             "reply": "Я могу помочь с товарами, заказами, оплатой и доставкой магазина Softline.",
@@ -256,23 +261,23 @@ def unconfirmed_price(product, count, wholesale=False, variant="", checked="ка
     )
 
 
-async def reply_about_card(connection, card, message, history=()):
+async def reply_about_card(connection, card, message, history=(), dialogue=()):
     message = normalize_question(message)
     if clarification := clarify_reference(message):
         return clarification
     if ASSORTMENT.search(message) or (SHOPPING_VERB.search(message) and purchase_query(message)):
-        return await reply_to_message(connection, message, history)
+        return await reply_to_message(connection, message, history, dialogue)
     if SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,")) and any(
         ASSORTMENT.search(turn) for turn in history[-2:]
     ):
-        return await reply_to_purchase_query(connection, message, history)
+        return await reply_to_purchase_query(connection, message, history, dialogue)
     count = seat_count(message)
     if PRICE_QUESTION.search(message) and (count or WHOLESALE.search(message)):
         if not count:
             return {"reply": "На сколько пользователей нужно оптовое предложение?", "items": []}
         if PRODUCT.search(card["name"]):
             selection = card["name"] if RENEWAL.search(card["name"]) else "Новая лицензия " + card["name"]
-            return await reply_to_message(connection, message, [selection])
+            return await reply_to_message(connection, message, [selection], dialogue)
         return unconfirmed_price(
             card["name"], count, bool(WHOLESALE.search(message)), checked="карточка выбранного товара"
         )
@@ -282,7 +287,7 @@ async def reply_about_card(connection, card, message, history=()):
         else relevant_card_details(card, store_card, message)
     )
     if not details:
-        if result := await semantic_fallback(connection, message, history):
+        if result := await semantic_fallback(connection, message, history, dialogue):
             return result
     lines = details or ["Не нашёл в данных товара подтверждённого ответа на этот вопрос."]
     url = card["fields"].get("url", [""])[0]
@@ -291,12 +296,12 @@ async def reply_about_card(connection, card, message, history=()):
     return {"reply": "\n".join(lines), "items": []}
 
 
-async def reply_to_message(connection, message, history=()):
+async def reply_to_message(connection, message, history=(), dialogue=()):
     message = normalize_question(message)
     if clarification := clarify_reference(message):
         return clarification
     if ASSORTMENT.search(message):
-        return await reply_to_purchase_query(connection, message, history)
+        return await reply_to_purchase_query(connection, message, history, dialogue)
     named_product = bool(PRODUCT.search(message))
     last_named_product = max(
         (index for index, previous in enumerate(history) if PRODUCT.search(previous)),
@@ -335,7 +340,7 @@ async def reply_to_message(connection, message, history=()):
                 has_product = True
                 break
     if not has_product:
-        return await reply_to_purchase_query(connection, message, history)
+        return await reply_to_purchase_query(connection, message, history, dialogue)
     if not count:
         return {"reply": "На сколько пользователей нужна лицензия MDaemon?", "items": []}
 
