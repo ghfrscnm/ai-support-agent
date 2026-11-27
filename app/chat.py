@@ -84,6 +84,7 @@ def matches_product_name(card, query):
 CATEGORY_FILLERS = {
     "а", "в", "вы", "для", "за", "и", "из", "или", "как", "какие", "мне",
     "на", "о", "по", "про", "с", "у", "что", "это", "есть", "интересует", "покажите",
+    "давай", "давайте", "хочу", "пожалуйста",
 }
 CATEGORY_ENDING = re.compile(r"(?:иями|ами|ями|ого|ему|ыми|ими|ах|ях|ов|ев|ей|а|ы|и|у|е|я)$")
 
@@ -91,16 +92,18 @@ CATEGORY_ENDING = re.compile(r"(?:иями|ами|ями|ого|ему|ыми|и
 def category_tokens(text):
     # Lowercase «по» is a preposition. Uppercase ПО abbreviates software.
     text = re.sub(r"\bПО\b", "программное обеспечение", text)
+    text = re.sub(r"\bОС\b|\bоперационк\w*\b", "операционные системы", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bимпортозамещ\w*\b", "импортозамещение", text, flags=re.IGNORECASE)
     return [
         CATEGORY_ENDING.sub("", word) if len(word) >= 5 else word
         for word in re.findall(r"[^\W_]+", text.casefold()) if word not in CATEGORY_FILLERS
     ]
 
 
-def category_mentioned(message, categories):
+def matching_categories(message, categories):
     question = category_tokens(message)
     if not question:
-        return None
+        return []
     question_words = set(question)
     candidates = []
     for category in categories:
@@ -115,9 +118,13 @@ def category_mentioned(message, categories):
             continue
         candidates.append((score, category))
     if not candidates:
-        return None
+        return []
     best = max(score for score, _ in candidates)
-    matches = [category for score, category in candidates if score == best]
+    return [category for score, category in candidates if score == best]
+
+
+def category_mentioned(message, categories):
+    matches = matching_categories(message, categories)
     return matches[0] if len(matches) == 1 else None
 
 
@@ -163,6 +170,15 @@ async def semantic_fallback(connection, message, history):
     if not semantic_enabled():
         return None
     categories = await list_catalog_categories(connection, limit=16)
+    matches = matching_categories(message, categories)
+    if len(matches) == 1:
+        return await show_category(connection, matches[0])
+    if matches:
+        return {
+            "reply": "Нашёл несколько подходящих категорий. Какая вас интересует?\n"
+                     + "\n".join(f"• {category}" for category in matches[:5]),
+            "items": [],
+        }
     intent = await interpret_locally(message, history, categories)
     if intent is None:
         return None
