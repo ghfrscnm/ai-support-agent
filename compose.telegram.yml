@@ -1,0 +1,10 @@
+services:
+  telegram-worker:
+    image: ai-support-agent-app
+    restart: unless-stopped
+    env_file: .env.telegram
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ai_support}:${POSTGRES_PASSWORD:-change_me}@db:5432/${POSTGRES_DB:-ai_support}
+    volumes:
+      - .:/app:ro
+    command: ["python", "-m", "app.telegram_worker"]

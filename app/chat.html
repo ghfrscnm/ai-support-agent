@@ -23,6 +23,7 @@
         button { padding: 10px 14px; border: 0; border-radius: 8px; background: #214a9b; color: white; font: inherit; cursor: pointer; }
         button:disabled { opacity: .65; cursor: progress; }
         #status { margin: 0; flex-basis: 100%; min-height: 1.2em; font-size: .85rem; }
+        .demo-note { margin: 0; flex-basis: 100%; font-size: .82rem; }
         #product-context { flex-basis: 100%; font-size: .88rem; }
         #clear-product { margin-left: 6px; padding: 3px 8px; }
         .quotes { display: grid; gap: 8px; max-width: min(100%, 610px); }
@@ -48,6 +49,7 @@
         <input id="message" name="message" placeholder="Название продукта или задача" required maxlength="2000" autocomplete="off">
         <button type="submit">Отправить</button>
         <p id="status" role="status"></p>
+        <p class="demo-note">Для проверки используйте вымышленные данные. <a href="/terms" target="_blank" rel="noopener">Условия стенда</a></p>
     </form>
 </main>
 <dialog id="quote-dialog" aria-labelledby="quote-title">

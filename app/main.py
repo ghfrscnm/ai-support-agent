@@ -39,11 +39,14 @@ manager_auth = HTTPBasic()
 
 
 def require_manager(credentials: Annotated[HTTPBasicCredentials, Depends(manager_auth)]):
-    username = os.environ.get("MANAGER_USERNAME", "")
-    password = os.environ.get("MANAGER_PASSWORD", "")
-    user_matches = compare_digest(credentials.username.encode(), username.encode())
-    password_matches = compare_digest(credentials.password.encode(), password.encode())
-    if not (username and password and user_matches and password_matches):
+    valid = False
+    for prefix in ("MANAGER", "REVIEWER"):
+        username = os.environ.get(f"{prefix}_USERNAME", "")
+        password = os.environ.get(f"{prefix}_PASSWORD", "")
+        user_matches = compare_digest(credentials.username.encode(), username.encode())
+        password_matches = compare_digest(credentials.password.encode(), password.encode())
+        valid = valid or bool(username and password and user_matches and password_matches)
+    if not valid:
         raise HTTPException(
             status_code=401, detail="Manager authentication required",
             headers={"WWW-Authenticate": "Basic"},
@@ -60,7 +63,15 @@ def health():
 
 @app.get("/chat", include_in_schema=False)
 def chat_page():
-    return HTMLResponse(templates.get_template("chat.html").render(title="Подбор лицензий"))
+    return HTMLResponse(
+        templates.get_template("chat.html").render(title="Подбор лицензий"),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/terms", include_in_schema=False)
+def demo_terms_page():
+    return HTMLResponse(templates.get_template("demo-terms.html").render())
 
 
 @asynccontextmanager

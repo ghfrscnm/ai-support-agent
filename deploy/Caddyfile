@@ -1,0 +1,22 @@
+{
+    default_sni {$PUBLIC_HOST}
+}
+
+{$PUBLIC_HOST} {
+    tls {
+        issuer acme {
+            dir https://acme-v02.api.letsencrypt.org/directory
+            profile shortlived
+        }
+    }
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        X-Robots-Tag "noindex, nofollow"
+    }
+    @internal path /docs /redoc /openapi.json /catalog/*
+    respond @internal 404
+    @root path /
+    redir @root /chat 302
+    reverse_proxy app:8000
+}
