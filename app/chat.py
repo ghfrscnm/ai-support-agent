@@ -1,6 +1,7 @@
 """Catalog-grounded replies for the first known-product scenario."""
 
 import asyncio
+from difflib import get_close_matches
 import re
 
 from .catalog import category_examples, list_catalog_categories, search_catalog
@@ -13,6 +14,10 @@ from .store_card import delivery_details, fetch_store_card, relevant_card_detail
 
 
 PRODUCT = re.compile(r"\bmdaemon\b", re.IGNORECASE)
+MDAEMON_SPOKEN_NAME = re.compile(
+    r"\b(?:м[-\s]?(?:деймон|дэймон|демон)|(?:деймон|дэймон|демон)\s+мессенджер\w*)\b",
+    re.IGNORECASE,
+)
 SEATS = re.compile(
     r"\b([1-9]\d{0,5}|[1-9]\d{0,2}[ \u00a0\u202f]\d{3})"
     r"\s*(?:пользовател\w*|сотрудник\w*|человек|рабоч\w*\s+мест\w*)\b",
@@ -63,10 +68,20 @@ ORDINAL_CATEGORY = re.compile(
     r"\s+(?:категори\w*|вариант\w*|пункт\w*)\b", re.IGNORECASE
 )
 ORDINAL_PREFIXES = ("перв", "втор", "треть", "четверт", "пят", "шест", "седьм", "восьм")
+SHORT_ORDINAL = re.compile(
+    r"^(?:а\s+)?(?:покаж(?:и|ите)\s+)?([а-яё]+)(?:\s+покаж(?:и|ите))?[?!.]*$",
+    re.IGNORECASE,
+)
+ORDINAL_FORMS = {
+    prefix + ending: index
+    for index, prefix in enumerate(ORDINAL_PREFIXES)
+    for ending in ("ая", "ую", "ое", "ый", "ой", "я", "ю", "е", "ий")
+}
 
 
 def normalize_question(message):
     text = JOINED_QUESTION_WORDS.sub(r"\1 \2", " ".join(message.split()))
+    text = MDAEMON_SPOKEN_NAME.sub("MDaemon", text)
     return TYPED_QUESTION_MARK.sub(r"\1?", text)
 
 
@@ -141,12 +156,25 @@ def category_mentioned(message, categories):
     return matches[0] if len(matches) == 1 else None
 
 
-def category_by_position(message, dialogue, categories):
+def category_position(message):
     selection = ORDINAL_CATEGORY.search(message)
-    if not selection:
-        return None
-    ordinal = selection[1].casefold().replace("ё", "е")
-    index = next(i for i, prefix in enumerate(ORDINAL_PREFIXES) if ordinal.startswith(prefix))
+    if selection:
+        ordinal = selection[1].casefold().replace("ё", "е")
+        return next(i for i, prefix in enumerate(ORDINAL_PREFIXES) if ordinal.startswith(prefix))
+    short = SHORT_ORDINAL.fullmatch(message)
+    if short:
+        ordinal = short[1].casefold().replace("ё", "е")
+        if ordinal in ORDINAL_FORMS:
+            return ORDINAL_FORMS[ordinal]
+        if "покаж" in message.casefold():
+            matches = get_close_matches(ordinal, ORDINAL_FORMS, n=3, cutoff=.83)
+            positions = {ORDINAL_FORMS[match] for match in matches}
+            if len(positions) == 1:
+                return positions.pop()
+    return None
+
+
+def category_by_position(index, dialogue, categories):
     for turn in reversed(dialogue):
         if turn.role != "assistant":
             continue
@@ -199,9 +227,10 @@ async def semantic_fallback(connection, message, history, dialogue=()):
         return None
     categories = await list_catalog_categories(connection, limit=16)
     intent = await interpret_locally(message, history, categories, dialogue)
-    if category := category_by_position(message, dialogue, categories):
-        return await show_category(connection, category)
-    if ORDINAL_CATEGORY.search(message):
+    position = category_position(message)
+    if position is not None:
+        if category := category_by_position(position, dialogue, categories):
+            return await show_category(connection, category)
         return {"reply": "Не смог определить этот пункт в предыдущем списке. Напишите название категории.", "items": []}
     matches = matching_categories(message, categories)
     if len(matches) == 1:
@@ -301,6 +330,8 @@ async def reply_about_card(connection, card, message, history=(), dialogue=()):
     message = normalize_question(message)
     if clarification := clarify_reference(message):
         return clarification
+    if PRODUCT.search(message) and not PRODUCT.search(card["name"]):
+        return await reply_to_message(connection, message, history, dialogue)
     if ASSORTMENT.search(message) or (SHOPPING_VERB.search(message) and purchase_query(message)):
         return await reply_to_message(connection, message, history, dialogue)
     if SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,")) and any(
@@ -334,6 +365,7 @@ async def reply_about_card(connection, card, message, history=(), dialogue=()):
 
 async def reply_to_message(connection, message, history=(), dialogue=()):
     message = normalize_question(message)
+    history = [normalize_question(turn) for turn in history]
     if clarification := clarify_reference(message):
         return clarification
     if ASSORTMENT.search(message):
