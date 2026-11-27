@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Вход проверяющего</title>
+</head>
+<body>
+<main>
+    <h1>Вход проверяющего</h1>
+    <p id="status" role="status">Открываю панель менеджера…</p>
+    <a href="/manager">Войти с логином и паролем</a>
+</main>
+<script>
+    async function openPanel() {
+        const status = document.querySelector("#status");
+        const token = location.hash.slice(1);
+        history.replaceState(null, "", "/review");
+        if (!/^[0-9a-f]{64}$/.test(token)) {
+            status.textContent = "Откройте полную ссылку, которую вам передали для проверки.";
+            return;
+        }
+        try {
+            const response = await fetch("/review", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({token}),
+            });
+            if (response.ok) {
+                location.replace("/manager");
+            } else {
+                status.textContent = "Ссылка недействительна или срок её действия истёк.";
+            }
+        } catch {
+            status.textContent = "Не удалось открыть панель. Попробуйте снова по исходной ссылке.";
+        }
+    }
+    openPanel();
+</script>
+</body>
+</html>

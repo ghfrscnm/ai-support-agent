@@ -6,7 +6,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 import asyncpg
-from fastapi import Depends, FastAPI, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
@@ -28,6 +28,7 @@ from .invoices import (
     InvoiceRequestConflict, ManagerConversationMissing, existing_invoice, invoice_fingerprint, save_invoice,
 )
 from .quote import catalog_price, make_quote_pdf
+from .reviewer_access import COOKIE_NAME, reviewer_session, valid_reviewer_session
 from .semantic_router import DialogueTurn
 from .store_card import fetch_store_card
 
@@ -35,17 +36,23 @@ app = FastAPI(title="AI Support Agent")
 app_dir = Path(__file__).parent
 templates = Environment(loader=FileSystemLoader(app_dir), autoescape=select_autoescape(("html",)))
 app.mount("/static", StaticFiles(directory=app_dir / "static"), name="static")
-manager_auth = HTTPBasic()
+manager_auth = HTTPBasic(auto_error=False)
 
 
-def require_manager(credentials: Annotated[HTTPBasicCredentials, Depends(manager_auth)]):
+def require_manager(
+    request: Request,
+    credentials: Annotated[HTTPBasicCredentials | None, Depends(manager_auth)],
+):
+    if valid_reviewer_session(request.cookies.get(COOKIE_NAME)):
+        return
     valid = False
-    for prefix in ("MANAGER", "REVIEWER"):
-        username = os.environ.get(f"{prefix}_USERNAME", "")
-        password = os.environ.get(f"{prefix}_PASSWORD", "")
-        user_matches = compare_digest(credentials.username.encode(), username.encode())
-        password_matches = compare_digest(credentials.password.encode(), password.encode())
-        valid = valid or bool(username and password and user_matches and password_matches)
+    if credentials is not None:
+        for prefix in ("MANAGER", "REVIEWER"):
+            username = os.environ.get(f"{prefix}_USERNAME", "")
+            password = os.environ.get(f"{prefix}_PASSWORD", "")
+            user_matches = compare_digest(credentials.username.encode(), username.encode())
+            password_matches = compare_digest(credentials.password.encode(), password.encode())
+            valid = valid or bool(username and password and user_matches and password_matches)
     if not valid:
         raise HTTPException(
             status_code=401, detail="Manager authentication required",
@@ -72,6 +79,31 @@ def chat_page():
 @app.get("/terms", include_in_schema=False)
 def demo_terms_page():
     return HTMLResponse(templates.get_template("demo-terms.html").render())
+
+
+@app.get("/review", include_in_schema=False)
+def reviewer_link_page():
+    return HTMLResponse(
+        templates.get_template("review.html").render(),
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
+class ReviewerLink(BaseModel):
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@app.post("/review", include_in_schema=False)
+def open_reviewer_session(link: ReviewerLink):
+    session = reviewer_session(link.token)
+    if session is None:
+        raise HTTPException(status_code=403, detail="Reviewer link is invalid or expired")
+    value, seconds = session
+    response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+    response.set_cookie(
+        COOKIE_NAME, value, max_age=seconds, path="/", secure=True, httponly=True, samesite="strict",
+    )
+    return response
 
 
 @asynccontextmanager

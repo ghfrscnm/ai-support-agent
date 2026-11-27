@@ -1,6 +1,7 @@
 .env
 .env.public
 .env.telegram
+.env.review-link
 __pycache__/
 *.pyc
 .venv/

@@ -14,6 +14,9 @@ services:
 
   app:
     restart: unless-stopped
+    env_file:
+      - path: ./.env.review-link
+        required: false
     environment:
       REVIEWER_USERNAME: ${REVIEWER_USERNAME:-}
       REVIEWER_PASSWORD: ${REVIEWER_PASSWORD:-}
