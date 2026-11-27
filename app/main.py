@@ -15,7 +15,11 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel, Field
 
 from .catalog import connect_catalog, get_catalog_offer, search_catalog
-from .chat import reply_about_card, reply_to_message
+from .catalog_reasoning import COMPARISON, answer_catalog_question, evidence_question
+from .chat import (
+    ASSORTMENT, INVOICE_REQUEST, NEW_LICENSE, PRICE_QUESTION, PRODUCT, QUOTE_REQUEST, WHOLESALE,
+    normalize_question, purchase_query, reply_about_card, reply_to_message, turn_headcount,
+)
 from .escalation import (
     Handoff, answer_escalation, append_to_manager_chat, create_escalation, customer_status, manager_queue, mentions_discount,
     requested_discount, requests_manager,
@@ -220,12 +224,40 @@ async def decide_chat_response(connection, request):
                      "Если хотите запросить конкретную скидку, напишите процент.",
             "items": [],
         }
+    card = None
     if request.offer_id:
         card = await get_catalog_offer(connection, request.offer_id)
         if card is None:
             raise HTTPException(status_code=404, detail="Offer not found")
+    question = normalize_question(request.message)
+    capacity = turn_headcount(question)
+    protected_commercial_flow = (
+        QUOTE_REQUEST.search(question) or INVOICE_REQUEST.search(question)
+        or WHOLESALE.search(question)
+        or (PRICE_QUESTION.search(question) and capacity and not COMPARISON.search(question))
+    )
+    if not protected_commercial_flow:
+        family = referenced_product(question, request.history) if card is None else None
+        if result := await answer_catalog_question(
+            connection, question, request.history, request.dialogue, family=family, selected=card,
+            capacity=capacity if COMPARISON.search(question) else None,
+        ):
+            return result
+    if card is not None:
         return await reply_about_card(connection, card, request.message, request.history, request.dialogue)
     return await reply_to_message(connection, request.message, request.history, request.dialogue)
+
+
+def referenced_product(question, history):
+    for turn in (question, *(normalize_question(turn) for turn in reversed(history))):
+        if PRODUCT.search(turn):
+            return "MDaemon Messaging Server"
+        if ASSORTMENT.search(turn) or NEW_LICENSE.fullmatch(turn) or evidence_question(turn):
+            continue
+        query = purchase_query(turn)
+        if query and len(query) <= 100 and not NEW_LICENSE.fullmatch(query):
+            return query
+    return None
 
 
 @app.post("/chat/escalations/status")

@@ -155,6 +155,24 @@ async def get_catalog_offer(connection, offer_id):
     return {"offer_id": offer_id, "name": row["name"], **json.loads(row["card"])}
 
 
+async def related_offers(connection, card):
+    group = card["attributes"].get("group_id")
+    if not group:
+        return [card]
+    rows = await connection.fetch("""
+        SELECT offer_id, name, card
+        FROM softline_catalog_offers
+        WHERE card->'attributes'->>'group_id' = $1
+          AND card->>'category' = $2
+          AND card->'fields'->'vendor'->>0 = $3
+        ORDER BY offer_id LIMIT 50
+    """, group, card.get("category", ""), card["fields"].get("vendor", [""])[0])
+    return [
+        {"offer_id": offer_id, "name": name, **json.loads(raw)}
+        for offer_id, name, raw in rows
+    ] or [card]
+
+
 async def list_catalog_categories(connection, limit=8):
     rows = await connection.fetch("""
         SELECT card->>'category' AS name
