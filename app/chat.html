@@ -3,7 +3,9 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Подбор лицензий</title>
+    <title>{{ title }}</title>
+    <script defer src="/static/htmx.min.js"></script>
+    <script defer src="/static/alpine.min.js"></script>
     <style>
         :root { font-family: system-ui, sans-serif; color: #172333; background: #f4f6f9; }
         * { box-sizing: border-box; }
@@ -25,6 +27,10 @@
         #clear-product { margin-left: 6px; padding: 3px 8px; }
         .quotes { display: grid; gap: 8px; max-width: min(100%, 610px); }
         .quotes button { text-align: left; }
+        .product-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        .product-actions p { flex-basis: 100%; margin: 4px 0; font-size: .9rem; }
+        #invoice-fields { width: 100%; }
+        #invoice-fields input { width: 100%; }
         dialog { max-width: min(90vw, 480px); border: 1px solid #9baaba; border-radius: 14px; padding: 20px; }
         dialog form { position: static; border: 0; padding: 0; }
         dialog::backdrop { background: #18253855; }
@@ -32,7 +38,7 @@
 </head>
 <body>
 <main>
-    <header><h1>Подбор лицензий</h1><p id="manager-mode" hidden>Переписка с менеджером</p></header>
+    <header><h1>{{ title }}</h1><p id="manager-mode" hidden>Переписка с менеджером</p></header>
     <section id="messages" role="log" aria-label="Переписка">
         <p class="message">Какой продукт вы ищете? Если название пока неизвестно, расскажите, что нужно сделать.</p>
     </section>
@@ -46,11 +52,22 @@
 </main>
 <dialog id="quote-dialog" aria-labelledby="quote-title">
     <h2 id="quote-title">Черновик КП</h2>
-    <p id="quote-product"></p>
-    <p>Цена из каталога. Скидка и условия оплаты уточняются отдельно.</p>
+    <div id="quote-product"></div>
+    <p id="document-note">Цена из каталога. Скидка и условия оплаты уточняются отдельно.</p>
     <form id="quote-form">
         <label for="company">Организация (необязательно)</label>
         <input id="company" maxlength="200">
+        <div id="invoice-fields" hidden x-data="{ payer: 'company' }">
+            <label for="payer-type">Тип плательщика</label>
+            <select id="payer-type" x-model="payer">
+                <option value="company">Организация</option>
+                <option value="individual">ИП или физлицо</option>
+            </select>
+            <label for="payer-inn">ИНН плательщика</label>
+            <input id="payer-inn" inputmode="numeric" pattern="(?:[0-9]{10}|[0-9]{12})"
+                   maxlength="12" x-bind:pattern="payer === 'company' ? '[0-9]{10}' : '[0-9]{12}'"
+                   x-bind:maxlength="payer === 'company' ? 10 : 12">
+        </div>
         <button id="quote-download" type="submit">Скачать PDF</button>
         <button id="quote-cancel" type="button">Закрыть</button>
         <p id="quote-status" role="status"></p>
@@ -61,16 +78,20 @@
     const input = document.querySelector("#message");
     const messages = document.querySelector("#messages");
     const status = document.querySelector("#status");
-    const button = form.querySelector("button");
+    const button = form.querySelector('button[type="submit"]');
     const history = [];
     const dialogue = [];
     let retry = null;
     let selectedOffer = null;
+    let documentType = "quote";
     let productContext = null;
     let managerToken = null;
     const quoteDialog = document.querySelector("#quote-dialog");
     const quoteStatus = document.querySelector("#quote-status");
     const quoteDownload = document.querySelector("#quote-download");
+    const companyInput = document.querySelector("#company");
+    const invoiceFields = document.querySelector("#invoice-fields");
+    const payerInn = document.querySelector("#payer-inn");
     const contextLabel = document.querySelector("#product-context");
 
     document.querySelector("#clear-product").addEventListener("click", () => {
@@ -80,36 +101,60 @@
     });
 
     function offerQuote(items) {
-        const eligible = items.filter(card => card.attributes.available === "true" &&
-            ["RUB", "RUR"].includes(card.fields.currencyId?.[0]) && Number(card.fields.price?.[0]) > 0);
         if (!items.length) return;
         const options = document.createElement("div");
         options.className = "quotes";
         for (const card of items) {
+            const actions = document.createElement("div");
+            actions.className = "product-actions";
+            const name = document.createElement("p");
+            name.textContent = card.name;
+            actions.append(name);
             const ask = document.createElement("button");
             ask.type = "button";
-            ask.textContent = "Спросить о товаре · " + card.name;
+            ask.textContent = "Спросить о товаре";
             ask.addEventListener("click", () => {
                 productContext = card.offer_id;
                 document.querySelector("#product-name").textContent = "Вопрос о товаре: " + card.name;
                 contextLabel.hidden = false;
                 input.focus();
             });
-            options.append(ask);
-        }
-        for (const card of eligible) {
-            const option = document.createElement("button");
-            option.type = "button";
-            option.textContent = "КП · " + card.name;
-            option.addEventListener("click", () => {
-                selectedOffer = card.offer_id;
-                quoteStatus.textContent = "";
-                document.querySelector("#quote-product").textContent = card.name;
-                quoteDialog.showModal();
-            });
-            options.append(option);
+            actions.append(ask);
+            if (card.attributes.available === "true" && ["RUB", "RUR"].includes(card.fields.currencyId?.[0])
+                    && Number(card.fields.price?.[0]) > 0) {
+                for (const [type, label] of [["quote", "КП"], ["invoice", "Счёт"]]) {
+                    const option = document.createElement("button");
+                    option.type = "button";
+                    option.textContent = label;
+                    option.addEventListener("click", () => openDocument(card, type));
+                    actions.append(option);
+                }
+            }
+            options.append(actions);
         }
         messages.append(options);
+    }
+
+    function openDocument(card, type) {
+        selectedOffer = card.offer_id;
+        documentType = type;
+        const invoice = type === "invoice";
+        quoteStatus.textContent = "";
+        document.querySelector("#quote-title").textContent = invoice ? "Счёт на оплату" : "Черновик КП";
+        document.querySelector('label[for="company"]').textContent = invoice ? "Плательщик" : "Организация (необязательно)";
+        document.querySelector("#document-note").textContent = invoice
+            ? "Демонстрационный счёт. К оплате не использовать."
+            : "Цена из каталога. Скидка и условия оплаты уточняются отдельно.";
+        const preview = document.querySelector("#quote-product");
+        preview.textContent = card.name;
+        invoiceFields.hidden = !invoice;
+        payerInn.disabled = !invoice;
+        payerInn.required = invoice;
+        companyInput.required = invoice;
+        quoteDialog.showModal();
+        if (invoice && globalThis.htmx) {
+            htmx.ajax("GET", "/invoice-preview?offer_id=" + encodeURIComponent(card.offer_id), preview);
+        }
     }
 
     document.querySelector("#quote-cancel").addEventListener("click", () => quoteDialog.close());
@@ -119,23 +164,26 @@
         quoteDownload.disabled = true;
         quoteStatus.textContent = "Готовлю PDF…";
         try {
-            const response = await fetch("/quotes", {
+            const invoice = documentType === "invoice";
+            const body = {offer_id: selectedOffer, company: companyInput.value};
+            if (invoice) body.inn = payerInn.value.trim();
+            const response = await fetch(invoice ? "/invoices" : "/quotes", {
                 method: "POST",
                 headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({offer_id: selectedOffer, company: document.querySelector("#company").value}),
+                body: JSON.stringify(body),
             });
             if (!response.ok) throw new Error("Quote unavailable");
             const url = URL.createObjectURL(await response.blob());
             const link = document.createElement("a");
             link.href = url;
-            link.download = "quote.pdf";
+            link.download = invoice ? "invoice.pdf" : "quote.pdf";
             document.body.append(link);
             link.click();
             link.remove();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
             quoteDialog.close();
         } catch {
-            quoteStatus.textContent = "Не удалось сформировать КП. Проверьте, есть ли у позиции актуальная цена.";
+            quoteStatus.textContent = "Не удалось сформировать PDF. Проверьте цену позиции и заполненные поля.";
         } finally {
             quoteDownload.disabled = false;
         }

@@ -8,6 +8,7 @@ from .catalog import category_examples, list_catalog_categories, search_catalog
 from .discovery import protection_context, protection_reply
 from .escalation import Handoff
 from .knowledge import DELIVERY_QUESTION, knowledge_reply
+from .knowledge_vectors import semantic_knowledge_reply
 from .quote import catalog_price
 from .semantic_router import interpret_locally, semantic_enabled
 from .store_card import delivery_details, fetch_store_card, relevant_card_details
@@ -29,6 +30,10 @@ SHORT_HEADCOUNT = re.compile(r"(?:на\s+)?([1-9]\d{0,5})[?.!]*", re.IGNORECASE)
 PRICE_QUESTION = re.compile(r"\b(?:цен\w*|стоит|стоимост\w*|оптом|оптов\w*)\b", re.IGNORECASE)
 WHOLESALE = re.compile(r"\bопт(?:ом|ов\w*)\b", re.IGNORECASE)
 QUOTE_REQUEST = re.compile(r"\b(?:кп|коммерческ\w+\s+предложени\w*)\b", re.IGNORECASE)
+INVOICE_REQUEST = re.compile(
+    r"\b(?:хочу|нужен|дайте|выстав\w*|сдела\w*|сформиру\w*|пришл\w*)\s+сч[её]т\b",
+    re.IGNORECASE,
+)
 PURCHASE_QUERY = re.compile(
     r"^(?:а\s+)?(?:вы\s+)?(?:у вас\s+|мне\s+)?(?:есть\s+(?:ли\s+)?|прода[её]те\s+|можно\s+купить\s+|"
     r"ищу\s+|хочу\s+купить\s+|нуж(?:ен|на|ны)\s+)(?P<after>.+)$"
@@ -248,6 +253,8 @@ async def semantic_fallback(connection, message, history, dialogue=()):
         return show_categories(categories[:8])
     if intent.action == "category":
         return await show_category(connection, intent.subject)
+    if intent.action == "knowledge":
+        return await semantic_knowledge_reply(connection, message)
     if intent.action == "search":
         literal = set(category_tokens(" ".join([*history[-4:], message])))
         subject = intent.subject.strip().rstrip("?!.")
@@ -321,13 +328,14 @@ def turn_headcount(text):
     return short[1] if short else None
 
 
-def quote_options(cards):
+def document_options(cards, invoice=False):
     eligible = [card for card in cards if catalog_price(card) is not None]
+    label = "Счёт" if invoice else "КП"
     if not eligible:
-        return {"reply": "Для КП нужна позиция с подтверждённой ценой. Какой товар вы выбрали?", "items": []}
-    prompt = "Выберите нужную лицензию и нажмите «КП» под её карточкой."
+        return {"reply": "Для документа нужна позиция с подтверждённой ценой. Какой товар вы выбрали?", "items": []}
+    prompt = f"Выберите нужную лицензию и нажмите «{label}» под её карточкой."
     if len(eligible) == 1:
-        prompt = "Нажмите «КП» под карточкой, чтобы скачать черновик предложения в PDF."
+        prompt = f"Нажмите «{label}» под карточкой, чтобы оформить документ в PDF."
     return {"reply": "\n".join([prompt, *(describe_card(card) for card in eligible)]), "items": eligible}
 
 
@@ -348,8 +356,10 @@ async def reply_about_card(connection, card, message, history=(), dialogue=()):
     message = normalize_question(message)
     if clarification := clarify_reference(message):
         return clarification
+    if INVOICE_REQUEST.search(message):
+        return document_options([card], invoice=True)
     if QUOTE_REQUEST.search(message):
-        return quote_options([card])
+        return document_options([card])
     if PRODUCT.search(message) and not PRODUCT.search(card["name"]):
         return await reply_to_message(connection, message, history, dialogue)
     if ASSORTMENT.search(message) or (SHOPPING_VERB.search(message) and purchase_query(message)):
@@ -391,6 +401,7 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
     message = normalize_question(message)
     history = [normalize_question(turn) for turn in history]
     quote_requested = bool(QUOTE_REQUEST.search(message))
+    invoice_requested = bool(INVOICE_REQUEST.search(message))
     if clarification := clarify_reference(message):
         return clarification
     if ASSORTMENT.search(message):
@@ -405,7 +416,7 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
         DELIVERY_QUESTION.search(message)
         and (named_product or (last_named_product >= 0 and not context))
     )
-    if not product_delivery:
+    if not (product_delivery or quote_requested or invoice_requested):
         sourced_answer = knowledge_reply(message)
         if sourced_answer:
             return sourced_answer
@@ -417,7 +428,7 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
     new_license = bool(NEW_LICENSE.search(message))
     count = turn_headcount(message)
     has_product = named_product
-    if (not has_product and (count or renewal or new_license or product_delivery or quote_requested)) or (
+    if (not has_product and (count or renewal or new_license or product_delivery or quote_requested or invoice_requested)) or (
         product_delivery and not count
     ):
         for previous in reversed(history):
@@ -430,6 +441,8 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
                 has_product = True
                 break
     if not has_product:
+        if invoice_requested:
+            return {"reply": "На какой товар нужен счёт? Укажите название или выберите карточку.", "items": []}
         if quote_requested:
             return {"reply": "На какой товар нужно КП? Укажите название или выберите карточку.", "items": []}
         if SHORT_HEADCOUNT.fullmatch(message):
@@ -471,8 +484,8 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
             }
         items = matching
 
-    if quote_requested:
-        return quote_options(items)
+    if quote_requested or invoice_requested:
+        return document_options(items, invoice=invoice_requested)
 
     if product_delivery:
         lines = []

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from pathlib import Path
+from uuid import uuid4
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -45,12 +46,13 @@ def register_quote_fonts():
     pdfmetrics.registerFont(TTFont("QuoteRegular", str(regular)))
 
 
-def make_quote_pdf(card, company, price, store_card=None):
+def make_quote_pdf(card, company, price, store_card=None, *, payer_inn=None):
     register_quote_fonts()
+    document_title = "Счёт на оплату" if payer_inn else "Коммерческое предложение"
     buffer = BytesIO()
     document = SimpleDocTemplate(
         buffer, pagesize=A4, leftMargin=42, rightMargin=42, topMargin=42, bottomMargin=42,
-        title="Черновик коммерческого предложения",
+        title=document_title,
     )
     body = ParagraphStyle("Body", fontName="QuoteRegular", fontSize=10, leading=15, textColor=colors.HexColor("#182538"))
     heading = ParagraphStyle("Title", parent=body, fontName="QuoteBold", fontSize=20, leading=24)
@@ -84,18 +86,32 @@ def make_quote_pdf(card, company, price, store_card=None):
         ("LINEBELOW", (0, 0), (-1, -1), .5, colors.HexColor("#d4dce8")),
     ]))
     story = [
-        paragraph("Коммерческое предложение", heading),
+        paragraph(document_title, heading),
         Spacer(1, 10),
-        paragraph("Черновик для согласования", label),
+    ]
+    if payer_inn:
+        story.extend([
+            paragraph("Демонстрационный счёт. К оплате не использовать.", label),
+            paragraph(f"Номер: ДЕМО-{uuid4().hex[:8].upper()}"),
+            paragraph("Поставщик: ПАО «Софтлайн» (каталог прототипа)"),
+            paragraph(f"Плательщик: {company.strip()}"),
+            paragraph(f"ИНН плательщика: {payer_inn}"),
+        ])
+    else:
+        story.extend([
+            paragraph("Черновик для согласования", label),
+            paragraph(f"Заказчик: {company.strip() or 'уточняется'}"),
+        ])
+    story.extend([
         paragraph("По данным каталога Softline"),
         paragraph(f"Дата: {date}"),
-        paragraph(f"Заказчик: {company.strip() or 'уточняется'}"),
         Spacer(1, 14),
         table,
         Spacer(1, 12),
         paragraph(f"Итого по цене каталога: {price_text} ₽"),
-        paragraph("НДС, условия оплаты и срок действия предложения уточняются."),
-    ]
+        paragraph("НДС и банковские реквизиты поставщика требуют подтверждения."
+                  if payer_inn else "НДС, условия оплаты и срок действия предложения уточняются."),
+    ])
     story.extend(paragraph(detail) for detail in delivery_details(card, store_card))
     source = fields.get("url", [""])[0]
     if source:

@@ -8,8 +8,10 @@ from uuid import UUID, uuid4
 import asyncpg
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel, Field
 
 from .catalog import connect_catalog, get_catalog_offer, search_catalog
@@ -23,6 +25,9 @@ from .semantic_router import DialogueTurn
 from .store_card import fetch_store_card
 
 app = FastAPI(title="AI Support Agent")
+app_dir = Path(__file__).parent
+templates = Environment(loader=FileSystemLoader(app_dir), autoescape=select_autoescape(("html",)))
+app.mount("/static", StaticFiles(directory=app_dir / "static"), name="static")
 manager_auth = HTTPBasic()
 
 
@@ -48,7 +53,7 @@ def health():
 
 @app.get("/chat", include_in_schema=False)
 def chat_page():
-    return FileResponse(Path(__file__).with_name("chat.html"), media_type="text/html")
+    return HTMLResponse(templates.get_template("chat.html").render(title="Подбор лицензий"))
 
 
 @asynccontextmanager
@@ -96,20 +101,55 @@ class QuoteRequest(BaseModel):
     company: str = Field(default="", max_length=200)
 
 
-@app.post("/quotes")
-async def create_quote(request: QuoteRequest):
+class InvoiceRequest(BaseModel):
+    offer_id: str = Field(min_length=1, max_length=100)
+    company: str = Field(min_length=1, max_length=200)
+    inn: str = Field(pattern=r"^(?:[0-9]{10}|[0-9]{12})$")
+
+
+async def payable_offer(offer_id):
     async with catalog_connection() as connection:
-        card = await get_catalog_offer(connection, request.offer_id)
+        card = await get_catalog_offer(connection, offer_id)
     if card is None:
         raise HTTPException(status_code=404, detail="Offer not found")
     price = catalog_price(card)
     if price is None:
         raise HTTPException(status_code=409, detail="Offer price or availability is unconfirmed")
+    return card, price
+
+
+@app.post("/quotes")
+async def create_quote(request: QuoteRequest):
+    card, price = await payable_offer(request.offer_id)
     store_card = await fetch_store_card(card)
     pdf = await run_in_threadpool(make_quote_pdf, card, request.company, price, store_card)
     return Response(
         pdf, media_type="application/pdf",
         headers={"Content-Disposition": 'attachment; filename="quote.pdf"', "Cache-Control": "no-store"},
+    )
+
+
+@app.get("/invoice-preview", response_class=HTMLResponse, include_in_schema=False)
+async def invoice_preview(offer_id: str = Query(min_length=1, max_length=100)):
+    card, price = await payable_offer(offer_id)
+    return HTMLResponse(
+        templates.get_template("invoice-preview.html").render(name=card["name"], price=f"{price:,.2f}".replace(",", " ").replace(".", ",")),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/invoices")
+async def create_invoice(request: InvoiceRequest):
+    if not request.company.strip():
+        raise HTTPException(status_code=422, detail="Payer name is required")
+    card, price = await payable_offer(request.offer_id)
+    store_card = await fetch_store_card(card)
+    pdf = await run_in_threadpool(
+        make_quote_pdf, card, request.company, price, store_card, payer_inn=request.inn,
+    )
+    return Response(
+        pdf, media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="invoice.pdf"', "Cache-Control": "no-store"},
     )
 
 
@@ -179,7 +219,7 @@ async def escalation_status(request: EscalationLookup, response: Response):
 
 @app.get("/manager", dependencies=[Depends(require_manager)], include_in_schema=False)
 def manager_page():
-    return FileResponse(Path(__file__).with_name("manager.html"), media_type="text/html")
+    return HTMLResponse(templates.get_template("manager.html").render(title="Обращения менеджеру"))
 
 
 @app.get("/manager/escalations", dependencies=[Depends(require_manager)])

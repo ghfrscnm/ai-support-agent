@@ -14,7 +14,7 @@ OLLAMA_CHAT_URL = "http://ollama:11434/api/chat"
 
 
 class Intent(BaseModel):
-    action: Literal["search", "category", "assortment", "clarify", "greeting", "outside"]
+    action: Literal["search", "category", "assortment", "knowledge", "clarify", "greeting", "outside"]
     subject: str = Field(max_length=180)
     question: str = Field(default="", max_length=180)
 
@@ -32,6 +32,7 @@ SYSTEM = """Ты маршрутизатор русскоязычного чат�
 search — клиент ищет конкретный товар или артикул. subject — название без слов «купить», «есть», «ищу».
 category — вопрос об одной из категорий. subject — точное название из списка в запросе.
 assortment — спрашивает, что вообще продаётся. subject пустой.
+knowledge — общий вопрос о процессе покупки, оплате, получении лицензии, доставке или проверке статуса заказа. subject пустой.
 Вопрос «что у вас можно заказать?» — assortment. Для search никогда не копируй весь вопрос или фразу без названия товара.
 clarify — не хватает важной детали. subject: reference, product, category или rephrase. В question задай один короткий вопрос о недостающей детали, без утверждений о товарах или ценах.
 greeting — приветствие без запроса. outside — не связано с покупкой или поддержкой магазина. subject пустой.

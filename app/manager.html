@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Обращения менеджеру</title>
+    <title>{{ title }}</title>
     <style>
         :root { font: 16px/1.55 system-ui, sans-serif; color: #172333; background: #f4f6f9; }
         main { max-width: 740px; margin: auto; padding: 18px; }
@@ -19,7 +19,7 @@
 </head>
 <body>
 <main>
-    <header><h1>Обращения менеджеру</h1><button id="notifications" type="button" hidden>Включить уведомления</button></header>
+    <header><h1>{{ title }}</h1><button id="notifications" type="button" hidden>Включить уведомления</button></header>
     <p id="status" role="status"></p>
     <p id="activity" role="status"></p>
     <section id="queue" aria-label="Открытые обращения"></section>

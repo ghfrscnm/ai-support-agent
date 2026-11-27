@@ -2,6 +2,7 @@ services:
   app:
     environment:
       SEMANTIC_MODEL: qwen2.5:1.5b
+      EMBEDDING_MODEL: bge-m3
 
   ollama:
     image: ollama/ollama
