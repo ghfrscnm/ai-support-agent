@@ -5,7 +5,7 @@ from difflib import get_close_matches
 import re
 
 from .catalog import category_examples, list_catalog_categories, search_catalog
-from .discovery import protection_context, protection_reply
+from .discovery import ALTERNATIVE, protection_context, protection_reply
 from .escalation import Handoff
 from .knowledge import DELIVERY_QUESTION, knowledge_reply
 from .knowledge_vectors import semantic_knowledge_reply
@@ -479,7 +479,8 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
             return sourced_answer
     if not named_product:
         if context:
-            return await protection_reply(connection, context, describe_card)
+            alternative = message if ALTERNATIVE.search(message) else None
+            return await protection_reply(connection, context, describe_card, alternative=alternative)
 
     renewal = bool(RENEWAL.search(message))
     new_license = bool(

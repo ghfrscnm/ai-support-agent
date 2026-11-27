@@ -11,6 +11,8 @@ FILES = re.compile(r"файл\w*|хранилищ\w*", re.IGNORECASE)
 USERS = re.compile(r"\b([1-9]\d{0,5})\s*(?:сотрудник\w*|пользовател\w*)", re.IGNORECASE)
 HEADCOUNT = re.compile(r"[1-9]\d{0,5}")
 DEPLOYMENT = re.compile(r"linux|ubuntu|debian|centos|windows|exchange|облак\w*|microsoft 365", re.IGNORECASE)
+ALTERNATIVE = re.compile(r"\b(?:аналог\w*|альтернатив\w*|замен\w*|импортозамещ\w*)\b", re.IGNORECASE)
+RUSSIAN = re.compile(r"\b(?:российск\w*|отечественн\w*|импортозамещ\w*)\b", re.IGNORECASE)
 
 
 def is_protection_request(message):
@@ -22,7 +24,7 @@ def protection_context(message, history):
         return message
     if not (
         DEPLOYMENT.search(message) or USERS.search(message) or HEADCOUNT.fullmatch(message.strip())
-        or MAIL.search(message) or FILES.search(message)
+        or MAIL.search(message) or FILES.search(message) or ALTERNATIVE.search(message)
     ):
         return None
     for index in range(len(history) - 1, -1, -1):
@@ -45,7 +47,7 @@ def find_platform(context, service):
     return None
 
 
-async def protection_reply(connection, context, describe_card):
+async def protection_reply(connection, context, describe_card, *, alternative=None):
     mail = bool(MAIL.search(context))
     files = bool(FILES.search(context))
     mail_platform = find_platform(context, MAIL) if mail else None
@@ -90,8 +92,65 @@ async def protection_reply(connection, context, describe_card):
                 lines.append("Файлы. Не нашёл доступную лицензию с подтверждённым диапазоном пользователей.")
         else:
             lines.append("Файлы. Для указанной платформы совместимость по найденным карточкам не подтверждена.")
+    if alternative:
+        services = []
+        if mail:
+            services.append(("Защита почты", "почтовых серверов", mail_platform))
+        if files:
+            services.append(("Защита файлов", "систем хранения", file_platform))
+        excluded = {card["fields"].get("vendor", [""])[0] for card in items} - {""}
+        return await protection_alternatives(
+            connection, services, count, bool(RUSSIAN.search(alternative)), excluded, describe_card,
+        )
     if items:
         lines.append("Перед заказом уточните число почтовых адресов и версию серверов. Цены указаны по карточкам.")
+    return {"reply": "\n".join(lines), "items": items}
+
+
+async def protection_alternatives(connection, services, count, russian, excluded, describe_card):
+    lines = [f"Проверил {'российские альтернативы' if russian else 'альтернативы'} для {count} сотрудников."]
+    items = []
+    for label, subject, platform in services:
+        queries = (f"защита {subject}", f"антивирус {subject}", f"security {subject}")
+        match = None
+        for query in queries:
+            cards = await search_catalog(connection, query, limit=50)
+            for card in cards:
+                fields = card["fields"]
+                if card["attributes"].get("available") != "true" or fields.get("vendor", [""])[0] in excluded:
+                    continue
+                if not re.search(rf"\b(?:защит\w*|антивирус\w*|security)\b.*{subject}", card["name"], re.IGNORECASE):
+                    continue
+                params = {}
+                for param in fields.get("param", []):
+                    if isinstance(param, dict):
+                        key = param.get("attributes", {}).get("name", "").strip().casefold()
+                        params.setdefault(key, []).append(param.get("value", "").strip().casefold())
+                origin = params.get("страна разработки", []) + params.get("страна производителя", [])
+                platforms = {
+                    value.strip()
+                    for field in ("платформа", "операционная система")
+                    for entry in params.get(field, [])
+                    for value in re.split(r"[,;/]", entry)
+                }
+                seats = params.get("количество пользователей", []) + params.get("к-во пользователей", [])
+                if russian and not any(value in {"россия", "рф", "российская федерация"} for value in origin):
+                    continue
+                if platform not in platforms:
+                    continue
+                if str(count) not in seats:
+                    continue
+                match = card
+                break
+            if match:
+                break
+        if match:
+            items.append(match)
+            lines.append(f"{label} ({platform}): {describe_card(match)}")
+        else:
+            lines.append(f"{label} ({platform}): в найденных карточках не удалось подтвердить подходящий вариант.")
+    if len(items) < len(services):
+        lines.append("Могу подключить менеджера для проверки. Напишите «позови менеджера».")
     return {"reply": "\n".join(lines), "items": items}
 
 
