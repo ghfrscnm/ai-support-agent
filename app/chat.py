@@ -8,6 +8,7 @@ from .discovery import protection_context, protection_reply
 from .escalation import Handoff
 from .knowledge import DELIVERY_QUESTION, knowledge_reply
 from .quote import catalog_price
+from .semantic_router import interpret_locally, semantic_enabled
 from .store_card import delivery_details, fetch_store_card, relevant_card_details
 
 
@@ -120,51 +121,32 @@ def category_mentioned(message, categories):
     return matches[0] if len(matches) == 1 else None
 
 
-async def reply_to_purchase_query(connection, message, history):
-    short_follow_up = SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,"))
-    discussing_assortment = any(ASSORTMENT.search(turn) for turn in history)
-    discussing_products = any(
-        UNSPECIFIED_PRODUCTS.fullmatch(turn.strip().rstrip("?!.,")) for turn in history[-2:]
-    )
-    if ASSORTMENT.search(message) or (short_follow_up and discussing_assortment):
-        categories = await list_catalog_categories(connection, limit=8 if short_follow_up else 5)
-        if categories:
-            return {
-                "reply": "Вот несколько категорий из каталога Softline:\n"
-                         + "\n".join(f"• {category}" for category in categories)
-                         + "\nКакая категория вас интересует?",
-                "items": [],
-            }
+def show_categories(categories):
+    if not categories:
         return {"reply": "Сейчас не удалось получить список категорий из каталога.", "items": []}
+    return {
+        "reply": "Вот несколько категорий из каталога Softline:\n"
+                 + "\n".join(f"• {category}" for category in categories)
+                 + "\nКакая категория вас интересует?",
+        "items": [],
+    }
 
-    query = purchase_query(message)
-    if (discussing_assortment or discussing_products) and not RECHECK.search(message):
-        categories = await list_catalog_categories(connection)
-        if category := category_mentioned(message, categories):
-            cards = await category_examples(connection, category)
-            lines = [f"В каталоге это категория «{category}»."]
-            if "строительн" in category.casefold() and "программное обеспечение" in category.casefold():
-                lines = [
-                    "Строительное ПО помогает проектировать здания, готовить чертежи и рассчитывать сметы. "
-                    "Дом строят люди, а программа помогает им подготовить проект и расчёты."
-                ]
-            if cards:
-                lines.append("Примеры из каталога:")
-                lines.extend(describe_card(card) for card in cards)
-            return {"reply": "\n".join(lines), "items": cards}
-    if not query and RECHECK.search(message):
-        if history:
-            query = purchase_query(normalize_question(history[-1]))
-        if not query:
-            return {
-                "reply": "Какой товар перепроверить? Напишите его название или артикул.",
-                "items": [],
-            }
-    if not query:
-        return {
-            "reply": "Я могу помочь с товарами, заказами, оплатой и доставкой магазина Softline.",
-            "items": [],
-        }
+
+async def show_category(connection, category):
+    cards = await category_examples(connection, category)
+    lines = [f"В каталоге это категория «{category}»."]
+    if "строительн" in category.casefold() and "программное обеспечение" in category.casefold():
+        lines = [
+            "Строительное ПО помогает проектировать здания, готовить чертежи и рассчитывать сметы. "
+            "Дом строят люди, а программа помогает им подготовить проект и расчёты."
+        ]
+    if cards:
+        lines.append("Примеры из каталога:")
+        lines.extend(describe_card(card) for card in cards)
+    return {"reply": "\n".join(lines), "items": cards}
+
+
+async def search_products(connection, query):
     candidates = await search_catalog(connection, query, limit=30)
     cards = [card for card in candidates if matches_product_name(card, query)][:5]
     if not cards:
@@ -175,6 +157,69 @@ async def reply_to_purchase_query(connection, message, history):
         }
     lines = [f"В каталоге Softline нашёл позиции по запросу «{query}»."]
     return {"reply": "\n".join([*lines, *(describe_card(card) for card in cards)]), "items": cards}
+
+
+async def semantic_fallback(connection, message, history):
+    if not semantic_enabled():
+        return None
+    categories = await list_catalog_categories(connection, limit=16)
+    intent = await interpret_locally(message, history, categories)
+    if intent is None:
+        return None
+    if intent.action == "assortment":
+        return show_categories(categories[:8])
+    if intent.action == "category":
+        return await show_category(connection, intent.subject)
+    if intent.action == "search":
+        literal = set(category_tokens(" ".join([*history[-4:], message])))
+        subject = intent.subject.strip()
+        terms = set(category_tokens(subject))
+        if terms and terms <= literal and not PRICE_QUESTION.search(message):
+            return await search_products(connection, subject)
+        return {"reply": "Уточните название или артикул товара, который нужно проверить.", "items": []}
+    if intent.action == "clarify":
+        prompt = {
+            "reference": "Вы про другие категории или про другие товары в какой-то категории?",
+            "product": "Какой товар вы имеете в виду? Можно указать название или артикул.",
+            "category": "Из какой категории показать товары?",
+        }.get(intent.subject, "Уточните, пожалуйста, что именно нужно узнать.")
+        return {"reply": prompt, "items": []}
+    if intent.action == "greeting":
+        return {"reply": "Здравствуйте! Могу помочь подобрать товар или ответить на вопрос о покупке.", "items": []}
+    return None
+
+
+async def reply_to_purchase_query(connection, message, history):
+    short_follow_up = SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,"))
+    discussing_assortment = any(ASSORTMENT.search(turn) for turn in history)
+    discussing_products = any(
+        UNSPECIFIED_PRODUCTS.fullmatch(turn.strip().rstrip("?!.,")) for turn in history[-2:]
+    )
+    if ASSORTMENT.search(message) or (short_follow_up and discussing_assortment):
+        categories = await list_catalog_categories(connection, limit=8 if short_follow_up else 5)
+        return show_categories(categories)
+
+    query = purchase_query(message)
+    if (discussing_assortment or discussing_products) and not RECHECK.search(message):
+        categories = await list_catalog_categories(connection)
+        if category := category_mentioned(message, categories):
+            return await show_category(connection, category)
+    if not query and RECHECK.search(message):
+        if history:
+            query = purchase_query(normalize_question(history[-1]))
+        if not query:
+            return {
+                "reply": "Какой товар перепроверить? Напишите его название или артикул.",
+                "items": [],
+            }
+    if not query:
+        if result := await semantic_fallback(connection, message, history):
+            return result
+        return {
+            "reply": "Я могу помочь с товарами, заказами, оплатой и доставкой магазина Softline.",
+            "items": [],
+        }
+    return await search_products(connection, query)
 
 
 def seat_count(text):
@@ -220,6 +265,9 @@ async def reply_about_card(connection, card, message, history=()):
         delivery_details(card, store_card) if DELIVERY_QUESTION.search(message)
         else relevant_card_details(card, store_card, message)
     )
+    if not details:
+        if result := await semantic_fallback(connection, message, history):
+            return result
     lines = details or ["Не нашёл в данных товара подтверждённого ответа на этот вопрос."]
     url = card["fields"].get("url", [""])[0]
     if url:
