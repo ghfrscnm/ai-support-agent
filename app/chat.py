@@ -26,6 +26,7 @@ SEATS = re.compile(
 )
 RENEWAL = re.compile(r"\bпродл\w*", re.IGNORECASE)
 NEW_LICENSE = re.compile(r"\bнов\w*\s+лицензи\w*", re.IGNORECASE)
+SHORT_NEW_LICENSE = re.compile(r"(?:мне\s+)?(?:нужна\s+)?нов(?:ая|ую)[.!?]*", re.IGNORECASE)
 SHORT_HEADCOUNT = re.compile(r"(?:на\s+)?([1-9]\d{0,5})[?.!]*", re.IGNORECASE)
 PRICE_QUESTION = re.compile(r"\b(?:цен\w*|стоит|стоимост\w*|оптом|оптов\w*)\b", re.IGNORECASE)
 WHOLESALE = re.compile(r"\bопт(?:ом|ов\w*)\b", re.IGNORECASE)
@@ -425,7 +426,10 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
             return await protection_reply(connection, context, describe_card)
 
     renewal = bool(RENEWAL.search(message))
-    new_license = bool(NEW_LICENSE.search(message))
+    new_license = bool(
+        NEW_LICENSE.search(message)
+        or (last_named_product >= 0 and SHORT_NEW_LICENSE.fullmatch(message))
+    )
     count = turn_headcount(message)
     has_product = named_product
     if (not has_product and (count or renewal or new_license or product_delivery or quote_requested or invoice_requested)) or (
@@ -434,7 +438,7 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
         for previous in reversed(history):
             if not renewal and not new_license:
                 renewal = bool(RENEWAL.search(previous))
-                new_license = bool(NEW_LICENSE.search(previous))
+                new_license = bool(NEW_LICENSE.search(previous) or SHORT_NEW_LICENSE.fullmatch(previous))
             if count is None:
                 count = turn_headcount(previous)
             if PRODUCT.search(previous):
