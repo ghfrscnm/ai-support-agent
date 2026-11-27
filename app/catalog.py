@@ -168,6 +168,26 @@ async def list_catalog_categories(connection, limit=8):
     return [row["name"] for row in rows]
 
 
+async def category_examples(connection, category, limit=3):
+    rows = await connection.fetch("""
+        SELECT offer_id, name, card
+        FROM (
+            SELECT DISTINCT ON (COALESCE(card->'fields'->'vendor'->>0, name))
+                offer_id, name, card
+            FROM softline_catalog_offers
+            WHERE card->>'category' = $1 AND card->'attributes'->>'available' = 'true'
+            ORDER BY COALESCE(card->'fields'->'vendor'->>0, name),
+                     (name ~* 'обновлен|продлен'), length(name), name, offer_id
+        ) AS examples
+        ORDER BY length(name), name, offer_id
+        LIMIT $2
+    """, category, limit)
+    return [
+        {"offer_id": offer_id, "name": name, **json.loads(card)}
+        for offer_id, name, card in rows
+    ]
+
+
 async def run_command(args):
     connection = await connect_catalog()
     try:

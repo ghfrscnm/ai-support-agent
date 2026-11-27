@@ -3,7 +3,7 @@
 import asyncio
 import re
 
-from .catalog import list_catalog_categories, search_catalog
+from .catalog import category_examples, list_catalog_categories, search_catalog
 from .discovery import protection_context, protection_reply
 from .escalation import Handoff
 from .knowledge import DELIVERY_QUESTION, knowledge_reply
@@ -61,6 +61,17 @@ def matches_product_name(card, query):
     return bool(terms) and (set(terms) <= set(name) or set(terms) <= set(category))
 
 
+def category_mentioned(message, categories):
+    def tokens(text):
+        # Capitalized ПО is the abbreviation; lowercase «по» is usually a preposition.
+        text = re.sub(r"\bПО\b", "программное обеспечение", text)
+        return " ".join(re.findall(r"[^\W_]+", text.casefold()))
+
+    question = f" {tokens(message)} "
+    matches = [category for category in categories if f" {tokens(category)} " in question]
+    return max(matches, key=len, default=None)
+
+
 async def reply_to_purchase_query(connection, message, history):
     short_follow_up = SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,"))
     discussing_assortment = any(ASSORTMENT.search(turn) for turn in history[-2:])
@@ -76,11 +87,20 @@ async def reply_to_purchase_query(connection, message, history):
         return {"reply": "Сейчас не удалось получить список категорий из каталога.", "items": []}
 
     query = purchase_query(message)
-    if not query and discussing_assortment and len(message) <= 100 and not RECHECK.search(message):
-        requested_category = re.sub(r"^(?:интересует|интересуют)\s+", "", message.rstrip("?!.,"),
-                                    flags=re.IGNORECASE).casefold()
+    if discussing_assortment and not RECHECK.search(message):
         categories = await list_catalog_categories(connection)
-        query = next((category for category in categories if category.casefold() == requested_category), None)
+        if category := category_mentioned(message, categories):
+            cards = await category_examples(connection, category)
+            lines = [f"В каталоге это категория «{category}»."]
+            if "строительн" in category.casefold() and "программное обеспечение" in category.casefold():
+                lines = [
+                    "Строительное ПО помогает проектировать здания, готовить чертежи и рассчитывать сметы. "
+                    "Дом строят люди, а программа помогает им подготовить проект и расчёты."
+                ]
+            if cards:
+                lines.append("Примеры из каталога:")
+                lines.extend(describe_card(card) for card in cards)
+            return {"reply": "\n".join(lines), "items": cards}
     if not query and RECHECK.search(message):
         if history:
             query = purchase_query(normalize_question(history[-1]))
