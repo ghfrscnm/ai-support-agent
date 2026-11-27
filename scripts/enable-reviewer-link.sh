@@ -16,7 +16,7 @@ if [[ -f .env.review-link ]]; then
     token="$(sed -n 's/^REVIEWER_LINK_TOKEN=//p' .env.review-link | tail -1)"
     expires="$(sed -n 's/^REVIEWER_LINK_EXPIRES_AT=//p' .env.review-link | tail -1)"
 fi
-if [[ "ARG{1:-}" == "--rotate" || ! "$token" =~ ^[0-9a-f]{64}$ || ! "$expires" =~ ^[0-9]{1,12}$ ]] || (( 10#$expires <= $(date +%s) )); then
+if [[ "${1:-}" == "--rotate" || ! "$token" =~ ^[0-9a-f]{64}$ || ! "$expires" =~ ^[0-9]{1,12}$ ]] || (( 10#$expires <= $(date +%s) )); then
     token="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
     expires="$(TZ=Asia/Yekaterinburg date -d '+1 month' +%s)"
     temporary="$(mktemp .env.review-link.XXXXXX)"
