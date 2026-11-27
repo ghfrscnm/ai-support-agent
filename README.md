@@ -100,8 +100,11 @@ docker compose up -d app
 чат и панель открываются через HTTPS. Условия демонстрации доступны по
 адресу `/terms`.
 
-Для Telegram заведите выделенного бота и укажите `TELEGRAM_BOT_TOKEN`
-и `TELEGRAM_CHAT_ID` в файле `.env.telegram` на сервере. Затем выполните
+Для Telegram заведите выделенного бота. Выполните
+`docker exec -it ai_support_app python -m app.telegram_pairing`,
+введите токен в терминале и откройте одноразовую ссылку в Telegram.
+Настройки сохранятся в закрытом файле `.env.telegram` на сервере.
+Затем выполните
 `bash scripts/enable-telegram.sh`. Бот уведомляет о новых обращениях
 обычным текстом. Переписка, реквизиты и документы остаются в панели.
 
