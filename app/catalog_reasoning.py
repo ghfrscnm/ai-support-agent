@@ -18,6 +18,7 @@ FIELDS = {
     "delivery": ("Доставка", r"доставк|поставк|доставят"),
 }
 COMPARISON = re.compile(r"\b(?:сравн\w*|отлича\w*|разниц\w*)\b", re.IGNORECASE)
+ENUMERATION = re.compile(r"\b(?:каки[её]|каких|на\s+сколько|перечисл\w*|список)\b", re.IGNORECASE)
 QUESTION = re.compile(
     r"\b(?:какие|какой|какая|каких|сколько|есть\s+ли|подойд\w*|подход\w*|поддерж\w*|"
     r"совместим\w*|работа\w*|покаж\w*|доступн\w*)\b",
@@ -93,7 +94,8 @@ async def answer_catalog_question(connection, message, history, dialogue, *, fam
     scope = selected["name"] if selected else family
     plan = await plan_catalog_question(message, history, dialogue, scope)
     if not plan or (requested and not set(requested).intersection(plan.fields)) or (
-        action in {"compare", "check_compatibility"} and action != plan.action and plan.action != "clarify"
+        (action in {"compare", "check_compatibility"} or (requested and ENUMERATION.search(message)))
+        and action != plan.action and plan.action != "clarify"
     ):
         if not requested and action != "compare":
             return None
