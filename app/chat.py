@@ -28,6 +28,12 @@ RENEWAL = re.compile(r"\bпродл\w*", re.IGNORECASE)
 NEW_LICENSE = re.compile(r"\bнов\w*\s+лицензи\w*", re.IGNORECASE)
 SHORT_NEW_LICENSE = re.compile(r"(?:мне\s+)?(?:нужна\s+)?нов(?:ая|ую)[.!?]*", re.IGNORECASE)
 SHORT_HEADCOUNT = re.compile(r"(?:на\s+)?([1-9]\d{0,5})[?.!]*", re.IGNORECASE)
+PACKAGE_SIZES = re.compile(
+    r"\bсколько\s+(?:пользовател\w*|сотрудник\w*|человек)\b.{0,65}\b(?:пакет\w*|лицензи\w*|вариант\w*)\b"
+    r"|\b(?:пакет\w*|лицензи\w*|вариант\w*)\b.{0,65}\bна\s+сколько\s+(?:пользовател\w*|сотрудник\w*|человек)\b"
+    r"|\bкакие\s+(?:(?:ещ[её]|другие)\s+)?(?:пакет\w*|размер\w*\s+пакет\w*)\b",
+    re.IGNORECASE,
+)
 PRICE_QUESTION = re.compile(r"\b(?:цен\w*|стоит|стоимост\w*|оптом|оптов\w*)\b", re.IGNORECASE)
 WHOLESALE = re.compile(r"\bопт(?:ом|ов\w*)\b", re.IGNORECASE)
 QUOTE_REQUEST = re.compile(r"\b(?:кп|коммерческ\w+\s+предложени\w*)\b", re.IGNORECASE)
@@ -340,18 +346,37 @@ def document_options(cards, invoice=False):
     return {"reply": "\n".join([prompt, *(describe_card(card) for card in eligible)]), "items": eligible}
 
 
-async def next_mdaemon_package(connection, count, renewal, variant):
+async def available_mdaemon_packages(connection):
     cards = await search_catalog(connection, "MDaemon Messaging Server", limit=50)
-    larger = []
+    packages = []
     for card in cards:
         name = card["name"]
         capacity = seat_count(name)
         if (
             "mdaemon messaging server" in name.casefold() and capacity
-            and int(capacity) > int(count) and catalog_price(card) is not None
-            and (not variant or bool(RENEWAL.search(name)) == renewal)
+            and card["attributes"].get("available") == "true"
         ):
-            larger.append((int(capacity), card))
+            packages.append((int(capacity), card))
+    return packages
+
+
+async def list_mdaemon_package_sizes(connection):
+    sizes = sorted({capacity for capacity, _ in await available_mdaemon_packages(connection)})
+    if not sizes:
+        return {"reply": "В каталоге не нашёл доступных пакетов MDaemon с указанным числом пользователей.", "items": []}
+    return {
+        "reply": "В каталоге есть пакеты MDaemon на " + ", ".join(map(str, sizes))
+                 + " пользователей. Напишите нужное число, и я покажу предложения и цены.",
+        "items": [],
+    }
+
+
+async def next_mdaemon_package(connection, count, renewal, variant):
+    larger = [
+        (capacity, card) for capacity, card in await available_mdaemon_packages(connection)
+        if capacity > int(count) and catalog_price(card) is not None
+        and (not variant or bool(RENEWAL.search(card["name"])) == renewal)
+    ]
     if not larger:
         return None
     next_capacity = min(capacity for capacity, _ in larger)
@@ -390,6 +415,8 @@ async def reply_about_card(connection, card, message, history=(), dialogue=()):
         return document_options([card])
     if PRODUCT.search(message) and not PRODUCT.search(card["name"]):
         return await reply_to_message(connection, message, history, dialogue)
+    if PRODUCT.search(card["name"]) and PACKAGE_SIZES.search(message) and not seat_count(message):
+        return await list_mdaemon_package_sizes(connection)
     if ASSORTMENT.search(message) or (SHOPPING_VERB.search(message) and purchase_query(message)):
         return await reply_to_message(connection, message, history, dialogue)
     if SHORT_ASSORTMENT.fullmatch(message.rstrip("?!.,")) and any(
@@ -439,6 +466,8 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
         (index for index, previous in enumerate(history) if PRODUCT.search(previous)),
         default=-1,
     )
+    if (named_product or last_named_product >= 0) and PACKAGE_SIZES.search(message) and not seat_count(message):
+        return await list_mdaemon_package_sizes(connection)
     context = protection_context(message, history[last_named_product + 1:])
     product_delivery = bool(
         DELIVERY_QUESTION.search(message)
