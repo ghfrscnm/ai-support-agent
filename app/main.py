@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from .catalog import connect_catalog, get_catalog_offer, search_catalog
 from .chat import reply_about_card, reply_to_message
 from .escalation import (
-    Handoff, answer_escalation, create_escalation, customer_status, manager_queue, mentions_discount,
+    Handoff, answer_escalation, append_to_manager_chat, create_escalation, customer_status, manager_queue, mentions_discount,
     requested_discount, requests_manager,
 )
 from .quote import catalog_price, make_quote_pdf
@@ -80,6 +80,7 @@ class ChatMessage(BaseModel):
     request_id: UUID | None = None
     offer_id: str | None = Field(default=None, min_length=1, max_length=100)
     dialogue: list[DialogueTurn] = Field(default_factory=list, max_length=12)
+    manager_token: UUID | None = None
 
 
 class ManagerReply(BaseModel):
@@ -115,6 +116,10 @@ async def create_quote(request: QuoteRequest):
 @app.post("/chat")
 async def chat(request: ChatMessage):
     async with catalog_connection() as connection:
+        if request.manager_token:
+            if not await append_to_manager_chat(connection, request.manager_token, request.request_id, request.message):
+                raise HTTPException(status_code=404, detail="Manager conversation not found")
+            return {"reply": None, "items": []}
         decision = await decide_chat_response(connection, request)
         if not isinstance(decision, Handoff):
             return decision
@@ -124,6 +129,7 @@ async def chat(request: ChatMessage):
             "reply": decision.reply + " Ответ менеджера появится в этом чате.",
             "items": [],
             "escalation_token": token,
+            "manager_mode": decision.takeover,
         }
 
 
@@ -140,6 +146,7 @@ async def decide_chat_response(connection, request):
             "Клиент просит связаться с менеджером.",
             "Клиент явно попросил подключить сотрудника.",
             "Позвал менеджера.",
+            takeover=True,
         )
     if discount is not None:
         return {

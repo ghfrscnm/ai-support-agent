@@ -31,7 +31,7 @@
     const notifications = document.querySelector("#notifications");
     const pageTitle = document.title;
     const cards = new Map();
-    const answered = new Set();
+    let queueVersion = 0;
     let loaded = false;
     let loading = false;
     let queueTimer;
@@ -42,7 +42,7 @@
     }
 
     function removeTicket(id) {
-        cards.get(id)?.remove();
+        cards.get(id)?.element.remove();
         cards.delete(id);
     }
 
@@ -87,7 +87,8 @@
         appendText(article, "p", ticket.reason);
         const context = appendText(article, "details", "");
         appendText(context, "summary", "Сообщения клиента");
-        appendText(context, "p", ticket.context.join("\n")).className = "context";
+        const transcript = appendText(context, "p", ticket.context.join("\n"));
+        transcript.className = "context";
         const form = appendText(article, "form", "");
         appendText(form, "label", "Ответ клиенту").htmlFor = "reply-" + ticket.id;
         const input = appendText(form, "textarea", "");
@@ -109,14 +110,14 @@
                     body: JSON.stringify({reply}),
                 });
                 if (response.status === 409) {
-                    answered.add(ticket.id);
+                    queueVersion += 1;
                     removeTicket(ticket.id);
                     updateCount();
                     activity.textContent = "На это обращение уже ответили.";
                     return;
                 }
                 if (!response.ok) throw new Error("Reply failed");
-                answered.add(ticket.id);
+                queueVersion += 1;
                 removeTicket(ticket.id);
                 updateCount();
                 activity.textContent = "Ответ отправлен клиенту.";
@@ -126,19 +127,21 @@
                 send.disabled = false;
             }
         });
-        return article;
+        return {element: article, transcript};
     }
 
     async function loadQueue() {
         if (loading) return;
         loading = true;
+        const version = queueVersion;
         clearTimeout(queueTimer);
         if (!loaded) status.textContent = "Загружаю обращения…";
         try {
             const response = await fetch("/manager/escalations", {cache: "no-store"});
             if (!response.ok) throw new Error("Queue unavailable");
             const {items} = await response.json();
-            const active = items.filter(ticket => !answered.has(ticket.id));
+            if (version !== queueVersion) return;
+            const active = items;
             const activeIds = new Set(active.map(ticket => ticket.id));
             for (const id of cards.keys()) {
                 if (!activeIds.has(id)) removeTicket(id);
@@ -146,10 +149,14 @@
             const batch = document.createDocumentFragment();
             let added = 0;
             for (const ticket of active) {
-                if (cards.has(ticket.id)) continue;
+                if (cards.has(ticket.id)) {
+                    const {transcript} = cards.get(ticket.id);
+                    transcript.textContent = ticket.context.join("\n");
+                    continue;
+                }
                 const card = renderTicket(ticket);
                 cards.set(ticket.id, card);
-                batch.append(card);
+                batch.append(card.element);
                 added += 1;
             }
             queue.prepend(batch);

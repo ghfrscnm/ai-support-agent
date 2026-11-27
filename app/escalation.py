@@ -28,6 +28,7 @@ class Handoff:
     summary: str
     reason: str
     reply: str
+    takeover: bool = False
 
 
 def requested_discount(message):
@@ -51,8 +52,8 @@ async def create_escalation(connection, token, message, history, handoff: Handof
             return
         conversation = await connection.fetchval("""
             INSERT INTO conversations (channel, status)
-            VALUES ('web', 'escalated') RETURNING id
-        """)
+            VALUES ('web', $1) RETURNING id
+        """, "manager" if handoff.takeover else "escalated")
         await connection.execute("""
             INSERT INTO messages (conversation_id, role, content)
             SELECT $1, 'user', content FROM unnest($2::text[]) AS content
@@ -66,9 +67,11 @@ async def create_escalation(connection, token, message, history, handoff: Handof
 async def manager_queue(connection):
     rows = await connection.fetch("""
         SELECT id, summary, wants, reason, created_at,
-               ARRAY(SELECT content FROM messages
-                     WHERE conversation_id = escalations.conversation_id AND role = 'user'
-                     ORDER BY id) AS context
+               ARRAY(SELECT CASE WHEN m.role = 'manager' THEN 'Менеджер: ' || m.content ELSE m.content END
+                     FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                     WHERE m.conversation_id = escalations.conversation_id
+                       AND (m.role = 'user' OR (m.role = 'manager' AND c.status = 'manager'))
+                     ORDER BY m.id) AS context
         FROM escalations
         WHERE status = 'open'
         ORDER BY created_at, id
@@ -91,13 +94,47 @@ async def answer_escalation(connection, escalation_id, answer):
             VALUES ($1, 'manager', $2)
         """, conversation, answer)
         await connection.execute(
-            "UPDATE conversations SET status = 'active' WHERE id = $1", conversation
+            "UPDATE conversations SET status = 'active' WHERE id = $1 AND status <> 'manager'", conversation
         )
     return True
 
 
 async def customer_status(connection, token):
     row = await connection.fetchrow("""
-        SELECT status, manager_reply AS reply, summary FROM escalations WHERE public_token = $1
+        SELECT e.status, e.manager_reply AS reply, e.summary, e.conversation_id, c.status AS conversation_status
+        FROM escalations e JOIN conversations c ON c.id = e.conversation_id
+        WHERE e.public_token = $1
     """, token)
-    return dict(row) if row else None
+    if row is None:
+        return None
+    result = {key: row[key] for key in ("status", "reply", "summary")}
+    if row["conversation_status"] == "manager":
+        messages = await connection.fetch("""
+            SELECT id, content FROM messages WHERE conversation_id = $1 AND role = 'manager' ORDER BY id
+        """, row["conversation_id"])
+        result["messages"] = [dict(message) for message in messages]
+    return result
+
+
+async def append_to_manager_chat(connection, token, request_id, message):
+    async with connection.transaction():
+        ticket = await connection.fetchrow("""
+            SELECT e.id, e.conversation_id
+            FROM escalations e JOIN conversations c ON c.id = e.conversation_id
+            WHERE e.public_token = $1 AND c.status = 'manager'
+            FOR UPDATE OF e
+        """, token)
+        if ticket is None:
+            return False
+        if request_id and await connection.fetchval("""
+            SELECT id FROM messages WHERE conversation_id = $1 AND meta->>'request_id' = $2
+        """, ticket["conversation_id"], str(request_id)):
+            return True
+        await connection.execute("""
+            INSERT INTO messages (conversation_id, role, content, meta)
+            VALUES ($1, 'user', $2, jsonb_build_object('request_id', $3::text))
+        """, ticket["conversation_id"], message, str(request_id) if request_id else None)
+        await connection.execute("""
+            UPDATE escalations SET status = 'open', wants = $2, answered_at = NULL WHERE id = $1
+        """, ticket["id"], message)
+        return True

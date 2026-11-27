@@ -28,6 +28,7 @@ NEW_LICENSE = re.compile(r"\bнов\w*\s+лицензи\w*", re.IGNORECASE)
 SHORT_HEADCOUNT = re.compile(r"(?:на\s+)?([1-9]\d{0,5})[?.!]*", re.IGNORECASE)
 PRICE_QUESTION = re.compile(r"\b(?:цен\w*|стоит|стоимост\w*|оптом|оптов\w*)\b", re.IGNORECASE)
 WHOLESALE = re.compile(r"\bопт(?:ом|ов\w*)\b", re.IGNORECASE)
+QUOTE_REQUEST = re.compile(r"\b(?:кп|коммерческ\w+\s+предложени\w*)\b", re.IGNORECASE)
 PURCHASE_QUERY = re.compile(
     r"^(?:а\s+)?(?:вы\s+)?(?:у вас\s+|мне\s+)?(?:есть\s+(?:ли\s+)?|прода[её]те\s+|можно\s+купить\s+|"
     r"ищу\s+|хочу\s+купить\s+|нуж(?:ен|на|ны)\s+)(?P<after>.+)$"
@@ -320,6 +321,16 @@ def turn_headcount(text):
     return short[1] if short else None
 
 
+def quote_options(cards):
+    eligible = [card for card in cards if catalog_price(card) is not None]
+    if not eligible:
+        return {"reply": "Для КП нужна позиция с подтверждённой ценой. Какой товар вы выбрали?", "items": []}
+    prompt = "Выберите нужную лицензию и нажмите «КП» под её карточкой."
+    if len(eligible) == 1:
+        prompt = "Нажмите «КП» под карточкой, чтобы скачать черновик предложения в PDF."
+    return {"reply": "\n".join([prompt, *(describe_card(card) for card in eligible)]), "items": eligible}
+
+
 def unconfirmed_price(product, count, wholesale=False, variant="", checked="каталог"):
     display_count = f"{int(count):,}".replace(",", " ")
     scope = f"{product} на {display_count} пользователей"
@@ -337,6 +348,8 @@ async def reply_about_card(connection, card, message, history=(), dialogue=()):
     message = normalize_question(message)
     if clarification := clarify_reference(message):
         return clarification
+    if QUOTE_REQUEST.search(message):
+        return quote_options([card])
     if PRODUCT.search(message) and not PRODUCT.search(card["name"]):
         return await reply_to_message(connection, message, history, dialogue)
     if ASSORTMENT.search(message) or (SHOPPING_VERB.search(message) and purchase_query(message)):
@@ -377,6 +390,7 @@ async def reply_about_card(connection, card, message, history=(), dialogue=()):
 async def reply_to_message(connection, message, history=(), dialogue=()):
     message = normalize_question(message)
     history = [normalize_question(turn) for turn in history]
+    quote_requested = bool(QUOTE_REQUEST.search(message))
     if clarification := clarify_reference(message):
         return clarification
     if ASSORTMENT.search(message):
@@ -403,7 +417,7 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
     new_license = bool(NEW_LICENSE.search(message))
     count = turn_headcount(message)
     has_product = named_product
-    if (not has_product and (count or renewal or new_license or product_delivery)) or (
+    if (not has_product and (count or renewal or new_license or product_delivery or quote_requested)) or (
         product_delivery and not count
     ):
         for previous in reversed(history):
@@ -416,6 +430,8 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
                 has_product = True
                 break
     if not has_product:
+        if quote_requested:
+            return {"reply": "На какой товар нужно КП? Укажите название или выберите карточку.", "items": []}
         if SHORT_HEADCOUNT.fullmatch(message):
             return {"reply": "Для какого продукта или задачи нужно это количество?", "items": []}
         return await reply_to_purchase_query(connection, message, history, dialogue)
@@ -454,6 +470,9 @@ async def reply_to_message(connection, message, history=(), dialogue=()):
                 "items": [],
             }
         items = matching
+
+    if quote_requested:
+        return quote_options(items)
 
     if product_delivery:
         lines = []
